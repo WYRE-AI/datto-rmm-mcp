@@ -230,6 +230,10 @@ Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a
 MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
 ```
 
+## Questions and support
+
+Ask a question or report a problem in [MSP Claude Plugins issues](https://github.com/WYRE-AI/msp-claude-plugins/issues).
+
 ## License
 
 Apache-2.0
