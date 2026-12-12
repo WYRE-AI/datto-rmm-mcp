@@ -65,6 +65,7 @@ export class RequestCancelled extends Error {
  */
 export class AuditPacer {
   private nextSlot = 0;
+  private lastSent = Number.NEGATIVE_INFINITY;
   private backoffUntil = 0;
   private readonly listeners = new Set<() => void>();
 
@@ -78,6 +79,21 @@ export class AuditPacer {
     const wait = this.waitFor(at);
     this.nextSlot = at + wait + gapMs;
     return wait;
+  }
+
+  /**
+   * Claims the send at `at`: returns 0 and records it as the last send when at least
+   * `gapMs` has passed since the previous one, else the milliseconds still to wait (nothing
+   * is recorded). Reserved slots alone are not enough: when the event loop stalls, several
+   * sleeping callers can wake together, so each one is checked against the send actually
+   * made last.
+   */
+  claimSend(at: number, gapMs: number): number {
+    const due = this.lastSent + gapMs;
+    if (at < due) return due - at;
+    this.lastSent = at;
+    if (this.nextSlot < at + gapMs) this.nextSlot = at + gapMs;
+    return 0;
   }
 
   /** Records a rate limit seen by any caller: no request may be sent before `until`. */
@@ -100,6 +116,7 @@ export class AuditPacer {
 
   reset(): void {
     this.nextSlot = 0;
+    this.lastSent = Number.NEGATIVE_INFINITY;
     this.backoffUntil = 0;
     this.listeners.clear();
   }
@@ -431,6 +448,15 @@ export async function siteHardware(
     const wait = pacer.reserve(at, gapMs);
     if (wait > 0) await sleep(wait);
     check();
+    // A late wakeup (a stalled event loop) can release several reserved slots at once:
+    // space each send from the one actually made last, re-checking after every wait.
+    for (;;) {
+      const extra = pacer.claimSend(now(), gapMs);
+      if (extra === 0) return;
+      if (now() - started + extra >= budgetMs) throw new RequestCancelled("deadline");
+      await sleep(extra);
+      check();
+    }
   };
   const auditBeforeSend: BeforeSend = (stage) => sendPermit(undefined, stage);
 

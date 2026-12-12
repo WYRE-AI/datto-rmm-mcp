@@ -1021,3 +1021,46 @@ describe("hidden UDFs", () => {
     expect(redactUdfs(device, new Set())).toBe(device);
   });
 });
+
+describe("AuditPacer send spacing after a late wakeup", () => {
+  it("never lets callers that wake together send closer than the gap", () => {
+    const pacer = new AuditPacer();
+    // Three callers reserve slots at 0, 300 and 600 ms...
+    expect(pacer.reserve(0, 300)).toBe(0);
+    expect(pacer.reserve(0, 300)).toBe(300);
+    expect(pacer.reserve(0, 300)).toBe(600);
+    expect(pacer.claimSend(0, 300)).toBe(0);
+    // ...then the event loop stalls and the other two wake together at 852 ms.
+    expect(pacer.claimSend(852, 300)).toBe(0);
+    expect(pacer.claimSend(852, 300)).toBe(300); // must wait for the gap
+    expect(pacer.claimSend(1152, 300)).toBe(0);
+    // A new reservation queues after the last real send.
+    expect(pacer.waitFor(1152)).toBe(300);
+  });
+
+  it("spaces concurrent scans whose sleeps all end late", async () => {
+    let t = 0;
+    const sends: number[] = [];
+    const pacer = new AuditPacer();
+    // Every sleep overruns: it ends 750 ms after the latest requested wake time,
+    // so the overdue callers resume together, as after an event-loop stall.
+    const sleep = async (ms: number) => {
+      await Promise.resolve();
+      t = Math.max(t, t + ms + 750);
+    };
+    const deps = {
+      listDevices: async () => devices(1),
+      audit: async (u: string, beforeSend: (stage?: "auth") => Promise<void>) => {
+        await beforeSend();
+        sends.push(t);
+        return audit(u);
+      },
+      now: () => t,
+      sleep,
+      pacer,
+    };
+    await Promise.all(["a", "b", "c"].map((s) => siteHardware(s, deps, { gapMs: 300, budgetMs: 60_000 })));
+    sends.sort((x, y) => x - y);
+    for (let i = 1; i < sends.length; i++) expect(sends[i] - sends[i - 1]).toBeGreaterThanOrEqual(300);
+  });
+});
