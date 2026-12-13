@@ -145,15 +145,15 @@ describe("write tool annotations", () => {
     }
   });
 
-  it("marks quick jobs and moves destructive, and UDF writes and alert resolution not", async () => {
+  it("marks every write destructive: none of them is only additive", async () => {
     const body = await rpc("tools/list", {});
     const tools = (body.result as { tools: { name: string; annotations?: Record<string, boolean> }[] })
       .tools;
     const hint = (n: string) => tools.find((t) => t.name === n)?.annotations?.destructiveHint;
     expect(hint("datto_run_quickjob")).toBe(true);
-    expect(hint("datto_set_device_udf")).toBe(false);
+    expect(hint("datto_set_device_udf")).toBe(true);
     expect(hint("datto_move_device")).toBe(true);
-    expect(hint("datto_resolve_alert")).toBe(false);
+    expect(hint("datto_resolve_alert")).toBe(true);
   });
 });
 

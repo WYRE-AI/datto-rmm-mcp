@@ -255,7 +255,9 @@ function describeRateLimit(error: unknown): { message: string; retryAfterSeconds
     // vendor's status and message, never with the IP-block wording.
     if (typeof error === "object" && error !== null && (error as ErrorShape).statusCode === 403) {
       const detail = forbiddenDetail(error as ErrorShape, message);
-      return { message: /HTTP 403/.test(detail) ? detail : `HTTP 403 Forbidden: ${detail}` };
+      // Only a status prefix already at the start is kept as is; "HTTP 403"
+      // mentioned elsewhere in the vendor text is part of the detail.
+      return { message: /^HTTP 403\b/.test(detail) ? detail : `HTTP 403 Forbidden: ${detail}` };
     }
     return { message };
   }

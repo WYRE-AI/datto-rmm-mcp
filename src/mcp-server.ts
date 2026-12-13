@@ -694,7 +694,7 @@ export function createMcpServer(
           description:
             "WRITE: resolve an open alert by its UID. Cannot be undone from the API. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
           // Destructive in MCP's sense: it changes an existing alert's state (not additive) and cannot be undone.
-          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
           _meta: ALERT_CARD_META,
           inputSchema: {
             type: "object",
@@ -1031,7 +1031,7 @@ export function createMcpServer(
           name: "datto_set_device_udf",
           description:
             "WRITE: sets user-defined fields (UDF1-UDF300) on a device. Only the fields you send change; omitted UDFs keep their current values. An empty string deletes a field. The device is checked first. UDFs listed in this server's DATTO_HIDDEN_UDFS are refused. The result lists which UDFs were set or cleared, not their values. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
-          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
           inputSchema: {
             type: "object",
             properties: {

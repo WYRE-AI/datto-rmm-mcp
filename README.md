@@ -142,11 +142,10 @@ run anything are never annotated as read-only.
 
 The write tools (`datto_resolve_alert`, `datto_run_quickjob`, `datto_set_device_udf`,
 `datto_move_device`) carry `readOnlyHint: false` plus `destructiveHint`, `idempotentHint`
-and `openWorldHint`, so MCP clients and gateways can gate writes. `destructiveHint` is
-`true` for `datto_run_quickjob` and `datto_move_device` and `false` for
-`datto_resolve_alert` and `datto_set_device_udf`, matching a gateway that puts the first two
-in its admin tier and the others in its write tier; for example behind a
-confirmation. Their arguments are checked before anything is sent, unknown arguments are
+and `openWorldHint`, so MCP clients and gateways can gate writes, for example behind a
+confirmation. `destructiveHint` is `true` for all four: none of them is only additive
+(resolving an alert cannot be undone from the API, and a UDF write overwrites or clears
+the existing value). Their arguments are checked before anything is sent, unknown arguments are
 refused, and each write is sent to Datto exactly once: a 429, an IP block, a 5xx or a 401
 is never retried. A rate limit returns
 `structuredContent: { error_type: "rate_limited", retry_after_seconds }`.

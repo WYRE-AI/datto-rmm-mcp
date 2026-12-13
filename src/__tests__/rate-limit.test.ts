@@ -181,6 +181,11 @@ describe("describeError", () => {
     expect(isRateLimitError(forbidden)).toBe(false);
     // A permission 403 states the vendor status, then the vendor message.
     expect(describeError(forbidden)).toBe("HTTP 403 Forbidden: Access forbidden (403): no scope");
+    // Only a status already at the start counts: a mention later in the vendor text still gets the prefix.
+    const mentions = Object.assign(new Error("See HTTP 403 in the access guide"), { statusCode: 403 });
+    expect(describeError(mentions)).toBe("HTTP 403 Forbidden: See HTTP 403 in the access guide");
+    const prefixed = Object.assign(new Error("HTTP 403 Forbidden: no scope"), { statusCode: 403 });
+    expect(describeError(prefixed)).toBe("HTTP 403 Forbidden: no scope");
   });
 });
 
