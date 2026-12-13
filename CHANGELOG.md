@@ -95,6 +95,8 @@
 
 ### Changed
 
+- **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #118.
+
 - **Publishing:** the package now publishes to the GitHub Packages npm registry
   (`@semantic-release/npm` `npmPublish: true`), aligning with the rest of the
   `@wyre-technology` fleet.
