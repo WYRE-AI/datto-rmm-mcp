@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import worker from "../worker.js";
+import { parseDateInput } from "../device-jobs.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -252,6 +253,8 @@ describe("datto_list_activity_logs", () => {
     for (const [args, message] of [
       [{ entity: "site" }, /entity must be/],
       [{ from: "last tuesday" }, /from must be an ISO 8601/],
+      [{ from: "2026-11-31", until: "2026-12-03" }, /from must be an ISO 8601/],
+      [{ from: "2026-11-01", until: "2026-02-29T00:00:00Z" }, /until must be an ISO 8601/],
       [{ from: "2026-11-09", until: "2026-11-01" }, /from must be earlier than until/],
       [{ from: "2026-11-01T09:00:00.100Z", until: "2026-11-01T09:00:00.900Z" }, /whole seconds/],
       [{ siteId: true }, /siteId must be a number/],
@@ -323,5 +326,40 @@ describe("datto_list_activity_logs", () => {
     const tool = body.result?.tools?.find((t) => t.name === "datto_list_activity_logs");
     expect(tool?.annotations?.readOnlyHint).toBe(true);
     expect(tool?.inputSchema?.required).toBeUndefined();
+  });
+});
+
+describe("parseDateInput", () => {
+  it.each([
+    ["2026-11-31"],
+    ["2026-02-29"],
+    ["2026-13-01"],
+    ["2026-00-10"],
+    ["2026-11-00"],
+    ["2026-04-31T09:00:00Z"],
+    ["2026-11-01T24:00:00Z"],
+    ["2026-11-01T09:60:00Z"],
+    ["2026-11-01T09:00:60Z"],
+    ["2026-11-01T09:00:00+24:00"],
+    ["2026-11-01 09:00:00"],
+    ["Nov 1 2026"],
+    ["2026-11-01T09"],
+  ])("rejects %s", (value) => {
+    expect(() => parseDateInput(value, "from")).toThrow(/from must be an ISO 8601/);
+  });
+
+  it.each([
+    ["2026-11-30", "2026-11-30T00:00:00.000Z"],
+    ["2028-02-29", "2028-02-29T00:00:00.000Z"],
+    ["2000-02-29T12:00Z", "2000-02-29T12:00:00.000Z"],
+    // No offset: read as UTC, not the host's local zone.
+    ["2026-11-01T09:00", "2026-11-01T09:00:00.000Z"],
+    ["2026-11-01T09:00:00.250", "2026-11-01T09:00:00.250Z"],
+    ["2026-11-01T09:00:00Z", "2026-11-01T09:00:00.000Z"],
+    ["2026-11-01T09:00:00+10:00", "2026-10-31T23:00:00.000Z"],
+    ["2026-11-01T09:00:00-05:30", "2026-11-01T14:30:00.000Z"],
+    ["  2026-11-01  ", "2026-11-01T00:00:00.000Z"],
+  ])("accepts %s", (value, expected) => {
+    expect(parseDateInput(value, "from").toISOString()).toBe(expected);
   });
 });
