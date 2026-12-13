@@ -344,6 +344,44 @@ describe("IP-block 403 on a direct call", () => {
     expect(result?.structuredContent).toBeUndefined();
   });
 
+  /** 401 on the first GET, then a 403 whose body fails mid-read on the retry. */
+  function stubRetried403WithBrokenBody() {
+    let calls = 0;
+    return stubFetch((url) => {
+      if (!url.startsWith(PATCHES)) return undefined;
+      calls += 1;
+      if (calls === 1) return jsonResponse({ message: "Unauthorized" }, 401);
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("connection reset"));
+        },
+      });
+      return new Response(body, { status: 403, statusText: "Forbidden", headers: { "Content-Type": "text/plain" } });
+    });
+  }
+
+  it("keeps HTTP 403 when the retried GET's body cannot be read", async () => {
+    const seen = stubRetried403WithBrokenBody();
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(seen).toHaveLength(2);
+    expect(result?.isError).toBe(true);
+    expect(result?.content?.[0]?.text).toContain("Datto RMM API error: 403 Forbidden (response body could not be read)");
+    expect(result?.content?.[0]?.text).not.toContain("connection reset");
+    expect(result?.structuredContent).toBeUndefined();
+    expect(ipBlockSuspected()).toBe(false);
+  });
+
+  it("keeps the cooldown decision when the retried GET's 403 body cannot be read", async () => {
+    // A 429 50 s ago with a 60 s cooldown leaves 10 s.
+    noteRateLimited(60, Date.now() - 50_000);
+    stubRetried403WithBrokenBody();
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.content?.[0]?.text).toContain("(HTTP 403 Forbidden)");
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    // Presumed, not confirmed: the cooldown is not restarted.
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
+  });
+
   it("leaves a permissions 403 alone when no rate limit has been seen", async () => {
     stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Forbidden") : undefined));
     const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
