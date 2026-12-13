@@ -83,7 +83,22 @@ async function throwIfRateLimited(response: Response, path: string): Promise<voi
     // must not turn this permissions error into a presumed block.
     const suspected = ipBlockSuspected();
     // Read a copy: the caller may still need the body for its own error.
-    const confirmed = looksLikeIpBlock(await response.clone().text());
+    let body: string;
+    try {
+      body = await response.clone().text();
+    } catch (readError) {
+      // The status is known even when the body cannot be read: report the
+      // 403 with the read failure as its cause, keeping the cooldown decision
+      // made above, instead of letting the stream error hide the status.
+      if (suspected) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
+      throw Object.assign(
+        new Error(`Datto RMM API error: 403 ${response.statusText} (response body could not be read)`, {
+          cause: readError,
+        }),
+        { statusCode: 403 }
+      );
+    }
+    const confirmed = looksLikeIpBlock(body);
     if (confirmed) {
       noteRateLimited();
       throw new DattoIpBlockedError(path);
