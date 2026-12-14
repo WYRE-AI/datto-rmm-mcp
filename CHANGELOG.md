@@ -2,8 +2,6 @@
 
 ### Security
 
-
-- Bump vite to 8.4.3 (via lockfile refresh) to fix CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 in the dev server (WYREAI-2194).
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`
   — `elicitSelection` / `elicitText` / `elicitConfirmation`) was stored in a
@@ -96,6 +94,8 @@
   Part of the fleet-wide fix mirroring wyre-technology/ninjaone-mcp#35.
 
 ### Changed
+
+- Routine lockfile refresh: vite 8.4.2 to 8.4.3 (WYREAI-2194). 8.4.2 was not affected by CVE-2026-140097, so this is a dependency update, not a security fix.
 
 - **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #118.
 
