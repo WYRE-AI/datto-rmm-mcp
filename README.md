@@ -47,7 +47,7 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 
 ### Via MCP Gateway (Recommended)
 
-This server is designed to work with the [MCP Gateway](https://github.com/wyre-technology/mcp-gateway) which handles authentication and credential management.
+This server is designed to work with the [MCP Gateway](https://github.com/WYRE-AI/mcp-gateway) which handles authentication and credential management.
 
 On HTTP, the gateway proves it is the caller with `X-Gateway-S2S`. The value is `t=<unix seconds>,v1=<hex hmac-sha256>`. The MAC is HMAC-SHA256 over the ASCII string `t=<unix seconds>` (the same prefix that appears in the header), keyed with `CONDUIT_S2S_SECRET`. The timestamp must be within 300 seconds of the server clock. A missing or invalid header is `401`. The secret is never written to logs.
 
@@ -229,6 +229,10 @@ Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a
 ```bash
 MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
 ```
+
+## Questions and support
+
+Ask a question or report a problem in [MSP Claude Plugins issues](https://github.com/WYRE-AI/msp-claude-plugins/issues).
 
 ## License
 

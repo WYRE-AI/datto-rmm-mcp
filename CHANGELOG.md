@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Documentation
+
+- Point the questions and support contact link to MSP Claude Plugins issues.
+
 ### Security
 
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
