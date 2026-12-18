@@ -69,13 +69,14 @@ const RAN_ON_SKEW_MS = 30 * 1000;
 export const DEVICE_UID_RE = /^[A-Za-z0-9-]{1,64}$/;
 
 /** Activity-log row, as documented in the v2 Swagger spec. */
-interface ActivityLog {
+export interface ActivityLog {
   id?: string;
   entity?: string;
   category?: string;
   action?: string;
   /** Unix seconds with a fractional part ("seconds.nanoseconds"). */
   date?: number | string;
+  site?: { id?: number; name?: string } | null;
   deviceId?: number;
   hostname?: string;
   user?: {
@@ -89,7 +90,8 @@ interface ActivityLog {
   hasStdErr?: boolean;
 }
 
-interface ActivityLogsPage {
+/** One page of `GET /v2/activity-logs`: the rows and the `nextPageUrl` (null on the last page). */
+export interface ActivityLogsPage {
   pageDetails?: { nextPageUrl?: string | null };
   activities?: ActivityLog[];
   /** Set when the request fails at Datto's database layer. */
@@ -159,25 +161,61 @@ export interface ListDeviceJobsOptions {
 }
 
 /** `yyyy-MM-ddTHH:mm:ssZ` - the format the endpoint documents (no millis). */
-function toApiDate(d: Date): string {
+export function toApiDate(d: Date): string {
   return d.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-/** A date-time with no `Z` / `±hh:mm` offset. JS would read it in the host's
- *  local zone; the tool promises UTC, so `Z` is appended. Date-only strings
- *  are already parsed as UTC by `Date`. */
-const OFFSET_FREE_DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+/** `yyyy-MM-dd`, optionally `THH:mm[:ss[.fff]]`, optionally `Z` or `±hh:mm`. */
+const ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2}))?)?$/;
 
-function parseDateInput(value: string, field: string): Date {
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/**
+ * Parses a tool's date or date-time argument as UTC.
+ *
+ * Only ISO 8601 is accepted, and each calendar and clock component is checked
+ * first: `Date` alone rolls an impossible date over (2026-11-31 would become
+ * 1 December) instead of rejecting it. A date-time with no `Z` / `±hh:mm`
+ * offset would be read in the host's local zone; the tool promises UTC, so `Z`
+ * is appended. Date-only strings are already parsed as UTC by `Date`.
+ *
+ * @param value - ISO 8601 date or date-time.
+ * @param field - Argument name, used in the error.
+ * @throws Error when the value is not a valid ISO 8601 date or date-time.
+ */
+export function parseDateInput(value: string, field: string): Date {
+  const invalid = () =>
+    new Error(`${field} must be an ISO 8601 date or date-time, e.g. 2026-11-01 or 2026-11-01T09:00:00Z`);
   const trimmed = value.trim();
-  const d = new Date(OFFSET_FREE_DATE_TIME_RE.test(trimmed) ? `${trimmed}Z` : trimmed);
-  if (Number.isNaN(d.getTime())) {
-    throw new Error(`${field} must be an ISO 8601 date or date-time, e.g. 2026-11-01 or 2026-11-01T09:00:00Z`);
+  const m = ISO_DATE_RE.exec(trimmed);
+  if (!m) throw invalid();
+  const [, year, month, day, hour, minute, second, offset, offsetHour, offsetMinute] = m;
+  const num = (s: string | undefined) => (s === undefined ? 0 : Number(s));
+  if (
+    num(month) < 1 ||
+    num(month) > 12 ||
+    num(day) < 1 ||
+    num(day) > daysInMonth(num(year), num(month)) ||
+    num(hour) > 23 ||
+    num(minute) > 59 ||
+    num(second) > 59 ||
+    num(offsetHour) > 23 ||
+    num(offsetMinute) > 59
+  ) {
+    throw invalid();
   }
+  const offsetFreeDateTime = hour !== undefined && offset === undefined;
+  const d = new Date(offsetFreeDateTime ? `${trimmed}Z` : trimmed);
+  if (Number.isNaN(d.getTime())) throw invalid();
   return d;
 }
 
-function activityTimeMs(date: ActivityLog["date"]): number | undefined {
+/** An activity's `date` (unix seconds, possibly fractional) in epoch milliseconds, or undefined when absent or invalid. */
+export function activityTimeMs(date: ActivityLog["date"]): number | undefined {
   if (date === undefined || date === null) return undefined;
   const seconds = Number(date);
   return Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
@@ -192,7 +230,8 @@ function ranOnMs(ranOn: JobResults["ranOn"]): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-function parseDetails(details: ActivityLog["details"]): Record<string, unknown> | undefined {
+/** An activity's `details` as an object: parsed when it is a JSON string, undefined when empty or not a JSON object. */
+export function parseDetails(details: ActivityLog["details"]): Record<string, unknown> | undefined {
   if (!details) return undefined;
   if (typeof details === "object") return details;
   try {
