@@ -23,6 +23,10 @@ services:
       - AUTH_MODE=gateway
       - CONDUIT_S2S_SECRET=${CONDUIT_S2S_SECRET:?set CONDUIT_S2S_SECRET}
       - LOG_LEVEL=${LOG_LEVEL:-info}
+      # Off unless set to true in the project .env (Compose interpolation only, like
+      # CONDUIT_S2S_SECRET above). Turn it on only where the gateway limits
+      # datto_move_device to admins.
+      - DATTO_ENABLE_MOVE_DEVICE=${DATTO_ENABLE_MOVE_DEVICE:-false}
       - NODE_ENV=production
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
