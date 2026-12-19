@@ -8,35 +8,25 @@
  * Regression test for WYREAI-741 (reference fix: halopsa-mcp#113).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { connect, createServer as createNetServer } from 'node:net';
-import type { Server } from 'node:http';
+import { connect } from 'node:net';
+import type { Server as HttpServer } from 'node:http';
 import { startHttpTransport } from '../index.js';
 
-let server: Server;
+let server: HttpServer;
 let port: number;
 
-/** Ask the OS for a free port by briefly binding port 0. */
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createNetServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 beforeAll(async () => {
-  port = await getFreePort();
-  process.env.MCP_HTTP_PORT = String(port);
+  process.env.MCP_HTTP_PORT = '0';
   process.env.MCP_HTTP_HOST = '127.0.0.1';
   process.env.MCP_ALLOW_INSECURE_DEV = '1';
   delete process.env.CONDUIT_S2S_SECRET;
   delete process.env.AUTH_MODE;
-  const started = (await startHttpTransport()) as unknown as Server & { server?: Server; httpServer?: Server };
-  // Some transports return a wrapper that holds the listener.
-  server = started.server ?? started.httpServer ?? started;
+  server = await startHttpTransport();
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('HTTP transport did not bind to an available TCP port');
+  }
+  port = address.port;
 });
 
 afterAll(async () => {
