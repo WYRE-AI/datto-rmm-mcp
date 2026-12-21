@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Documentation
+
+- Point the questions and support contact link to MSP Claude Plugins issues.
+
 ### Security
 
 - Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
