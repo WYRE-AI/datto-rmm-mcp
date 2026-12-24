@@ -129,25 +129,32 @@ function render(a: AlertCard): void {
   if (a.canResolve) {
     const btn = el("button", "btn", "Resolve alert") as HTMLButtonElement;
     btn.id = "resolve-btn";
+    const note = el("span", "actions__note");
+    note.setAttribute("role", "status");
     btn.addEventListener("click", async () => {
       if (!current?.canResolve) return;
       btn.disabled = true;
       btn.textContent = "Resolving…";
+      note.textContent = "";
       try {
         // The card already holds the alert UID — resolving is the one write
         // action this card exposes.
-        await app.callServerTool({
+        // A refused write comes back as a normal result with isError set.
+        const result = await app.callServerTool({
           name: "datto_resolve_alert",
           arguments: { alertUid: current.alertUid },
         });
+        if (result.isError) throw new Error("datto_resolve_alert returned an error");
         current = { ...current, status: "Resolved", canResolve: false };
         render(current);
       } catch {
         btn.disabled = false;
         btn.textContent = "Resolve alert";
+        // The write is sent once, so a lost reply leaves the outcome unknown.
+        note.textContent = "Could not confirm the alert was resolved. Check it in Datto RMM before trying again.";
       }
     });
-    actions = el("div", "actions", btn);
+    actions = el("div", "actions", btn, note);
   }
 
   const body = el(

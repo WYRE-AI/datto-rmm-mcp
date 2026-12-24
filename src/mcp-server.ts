@@ -22,7 +22,6 @@ import {
   type Component,
   type Device,
   type Platform,
-  type QuickJobRequest,
 } from "@wyre-ai/node-datto-rmm";
 import { elicitSelection } from "./utils/elicitation.js";
 import {
@@ -34,11 +33,32 @@ import {
   buildAlertCard,
 } from "./alert-card.js";
 import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
-import { getDevicePatches, getSitePatches } from "./patches.js";
-import { parseDeviceUid, parseUdfFields } from "./udf.js";
+import { dattoApiGet, getDevicePatches, getSitePatches } from "./patches.js";
+import { MAX_UDF_VALUE_LENGTH, parseDeviceUid, parseUdfFields, refuseHiddenUdfs } from "./udf.js";
 import { listDeviceJobs } from "./device-jobs.js";
+import { rateLimitDetails } from "./rate-limit.js";
+import {
+  siteHardware,
+  siteHardwareConfig,
+  DEFAULT_MAX_DEVICES,
+  SITE_DEVICE_LIST_LIMIT,
+  type BeforeSend,
+} from "./site-hardware.js";
+import { hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
+import {
+  WriteValidationError,
+  dattoApiWrite,
+  moveDeviceEnabled,
+  onlyKeys,
+  MAX_JOB_NAME_LENGTH,
+  requireJobName,
+  requireUid,
+  validateQuickJobVariables,
+} from "./writes.js";
 import {
   applyUntrustedContentMarkers,
+  markersEnabled,
+  wrapUntrustedContent,
   type ToolResultLike,
 } from "./untrusted-content.js";
 
@@ -125,7 +145,22 @@ function createClient(creds: DattoCredentials): DattoRmmClient {
     apiKey: creds.apiKey,
     apiSecretKey: creds.apiSecretKey,
     platform: creds.platform,
+    // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
+    // when requests continue after one. Older SDKs retry 3 times by default.
+    rateLimit: { maxRetries: 0 },
   });
+}
+
+/** Environment warnings already logged, so each is reported once per process. */
+const loggedConfigWarnings = new Set<string>();
+
+/** Logs invalid DATTO_SITE_HARDWARE_* values to stderr (stdout carries the stdio transport). */
+function warnSiteHardwareConfig(warnings: string[]): void {
+  for (const warning of warnings) {
+    if (loggedConfigWarnings.has(warning)) continue;
+    loggedConfigWarnings.add(warning);
+    console.error(`[datto-rmm-mcp] ${warning}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +177,58 @@ async function collectItems<T>(
     if (items.length >= max) break;
   }
   return items;
+}
+
+/** Largest page the Datto RMM API returns for a device list. */
+const SITE_DEVICE_PAGE_MAX = 250;
+
+/** The audit route segment for a Datto device class: printers and ESXi hosts have their own. */
+function auditRouteFor(deviceClass?: string): "printer" | "esxihost" | "device" {
+  const cls = deviceClass?.toLowerCase();
+  return cls === "printer" ? "printer" : cls === "esxihost" ? "esxihost" : "device";
+}
+
+/**
+ * Lists a site's devices page by page (at most `max`), awaiting `beforeSend` right before
+ * every page request (after authentication) so the pages share the hardware scans' pacing,
+ * and stopping as soon as `signal` is aborted. The first request asks for the largest page
+ * (SITE_DEVICE_PAGE_MAX); each next page is the `nextPageUrl` Datto returns. A
+ * `nextPageUrl` already read means Datto did not reach the last page, so the listing
+ * fails as incomplete instead of being returned as the whole site.
+ *
+ * Pages are read with dattoApiGet, one attempt each: the SDK re-sends a read once after a
+ * 5xx, and that retry would not check the shared backoff.
+ */
+async function listSiteDevicesPaced(
+  creds: DattoCredentials,
+  siteUid: string,
+  max: number,
+  signal: AbortSignal,
+  beforeSend: BeforeSend
+): Promise<unknown[]> {
+  const items: unknown[] = [];
+  let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices?max=${SITE_DEVICE_PAGE_MAX}`;
+  const read = new Set<string>();
+  while (next && items.length < max) {
+    read.add(next);
+    if (signal.aborted) break;
+    const response: { devices?: unknown[]; pageDetails?: { nextPageUrl?: string | null } } = await dattoApiGet(
+      creds,
+      next,
+      beforeSend
+    );
+    items.push(...(response.devices ?? []));
+    if (signal.aborted) break;
+    const following: string | null = response.pageDetails?.nextPageUrl ?? null;
+    if (following && read.has(following)) {
+      throw new Error(
+        `Datto RMM returned a device page link for site ${siteUid} that had already been read, so the device list ` +
+          "is incomplete. Nothing was audited and there is no offset to continue from. Try again later."
+      );
+    }
+    next = following;
+  }
+  return items.slice(0, max);
 }
 
 // ---------------------------------------------------------------------------
@@ -301,6 +388,48 @@ function toComponentMatch(component: Component): ComponentMatch {
 }
 
 // ---------------------------------------------------------------------------
+// Lookups that run before a write
+// ---------------------------------------------------------------------------
+
+/** True for a 404 from the SDK, whichever error class it used. */
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    ((error as { statusCode?: unknown }).statusCode === 404 ||
+      (error as { name?: unknown }).name === "DattoRmmNotFoundError")
+  );
+}
+
+/**
+ * The component with this UID from the account catalogue. A quick job can
+ * only run a component found here, so no free-form script can be sent.
+ * Reads the catalogue page by page and stops at the match.
+ */
+async function findComponent(client: DattoRmmClient, componentUid: string): Promise<Component> {
+  for await (const component of client.account.componentsAll()) {
+    if (component.uid === componentUid) return component;
+  }
+  throw new WriteValidationError(
+    `No component with UID ${componentUid} in this account. Find one with datto_list_components. Nothing was run.`
+  );
+}
+
+/** The device, or a clear "no such device" error (nothing is written). */
+async function getDeviceForWrite(client: DattoRmmClient, deviceUid: string): Promise<Device> {
+  try {
+    const device = await client.devices.get(deviceUid);
+    if (!device || typeof device !== "object") throw new Error("empty response");
+    return device;
+  } catch (error) {
+    if (isNotFound(error) || (error instanceof Error && error.message === "empty response")) {
+      throw new WriteValidationError(`No device with UID ${deviceUid}. Nothing was changed.`);
+    }
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Quick job payload shape
 // ---------------------------------------------------------------------------
 
@@ -316,14 +445,11 @@ function toComponentMatch(component: Component): ComponentMatch {
  *
  *   { jobName, jobComponent: { componentUid, variables: [{name, value}] } }
  *
- * The SDK's `createQuickJob` forwards the request body verbatim, so this
- * nested shape works at runtime today even though the library's exported
- * `QuickJobRequest` type is still the wrong flat one. A fix to the library
- * itself is pending upstream but not yet published. Once
- * `@wyre-ai/node-datto-rmm` publishes the corrected type, remove this local
- * interface and the `as unknown as QuickJobRequest` cast at the call site
- * below — do NOT "simplify" the payload back to the flat shape, it will
- * start failing against the real API again.
+ * The library's exported `QuickJobRequest` type is still the wrong flat one,
+ * and quick jobs are now sent with `dattoApiWrite` (writes.ts) rather than
+ * the SDK's `createQuickJob`, so the SDK never retries one. Do NOT
+ * "simplify" the payload back to the flat shape, it will start failing
+ * against the real API again.
  */
 interface QuickJobRequestBody {
   jobName: string;
@@ -399,7 +525,12 @@ function sanitizeCallerUpn(raw: string | undefined): string | undefined {
  * that text is part of the name the caller chose, not a competing claim about
  * who ran the job.
  *
- * @param jobName - Name as supplied by the caller.
+ * The result never exceeds MAX_JOB_NAME_LENGTH: when the caller's name plus
+ * the suffix would, the caller's part is shortened so the attribution is kept
+ * whole. (A UPN is capped at MAX_CALLER_UPN_LENGTH, so at least
+ * MAX_JOB_NAME_LENGTH - MAX_CALLER_UPN_LENGTH - 3 characters of the name remain.)
+ *
+ * @param jobName - Name as supplied by the caller (already within the limit).
  * @param callerUpn - Sanitized caller identity, if the gateway supplied one.
  * @returns The job name, attributed when a caller is known.
  */
@@ -409,7 +540,10 @@ function attributeJobName(jobName: string, callerUpn?: string): string {
   // Idempotent: a retry, or a caller that already attributed the name, must
   // not accumulate duplicate suffixes.
   if (jobName.endsWith(`[${upn}]`)) return jobName;
-  return `${jobName} [${upn}]`;
+  const suffix = ` [${upn}]`;
+  const room = MAX_JOB_NAME_LENGTH - suffix.length;
+  const name = jobName.length > room ? jobName.slice(0, room).trimEnd() : jobName;
+  return `${name}${suffix}`;
 }
 
 /**
@@ -444,6 +578,9 @@ export function createMcpServer(
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // DATTO_SITE_HARDWARE_PAGE_SIZE sets the per-call device cap shown below.
+    const siteHardwarePageSize = siteHardwareConfig().pageSize;
+    const siteHardwareDefaultMax = Math.min(DEFAULT_MAX_DEVICES, siteHardwarePageSize);
     return {
       tools: [
         {
@@ -554,7 +691,10 @@ export function createMcpServer(
         },
         {
           name: "datto_resolve_alert",
-          description: "Resolve an alert by its UID",
+          description:
+            "WRITE: resolve an open alert by its UID. Cannot be undone from the API. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
+          // Destructive in MCP's sense: it changes an existing alert's state (not additive) and cannot be undone.
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
           _meta: ALERT_CARD_META,
           inputSchema: {
             type: "object",
@@ -565,6 +705,7 @@ export function createMcpServer(
               },
             },
             required: ["alertUid"],
+            additionalProperties: false,
           },
         },
         {
@@ -621,7 +762,8 @@ export function createMcpServer(
         {
           name: "datto_run_quickjob",
           description:
-            "Run a quick job on a device. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to check the job's status and retrieve its output, since this call itself is fire-and-forget.",
+            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site when it is checked just before the job is sent (Datto's quick-job request carries no site, so this does not bind the job itself to the site). Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
           inputSchema: {
             type: "object",
             properties: {
@@ -629,21 +771,48 @@ export function createMcpServer(
                 type: "string",
                 description: "The device UID to run the job on",
               },
+              siteUid: {
+                type: "string",
+                description:
+                  "Optional. The site the device must be in when it is checked just before the job is sent; the job is refused if it is not. A pre-send check only: Datto's quick-job request carries no site.",
+              },
               jobName: {
                 type: "string",
-                description: "Name for the quick job",
+                description: "Name for the quick job (at most 100 characters)",
               },
               componentUid: {
                 type: "string",
-                description: "UID of the component to run",
+                description: "UID of an existing component (from datto_list_components)",
               },
               variables: {
                 type: "object",
-                description: "Variables to pass to the job (key-value pairs)",
+                description: "Component variables by name (only names the component declares), string values",
                 additionalProperties: { type: "string" },
               },
             },
             required: ["deviceUid", "jobName", "componentUid"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "datto_move_device",
+          description:
+            "WRITE (admin): move a device to another site. Only available when the server sets DATTO_ENABLE_MOVE_DEVICE=true. The device then takes that site's policies, settings and variables. The device and the target site are checked first; moving a device to the site it is already in is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+          inputSchema: {
+            type: "object",
+            properties: {
+              deviceUid: {
+                type: "string",
+                description: "The device UID to move",
+              },
+              siteUid: {
+                type: "string",
+                description: "The UID of the site to move it to",
+              },
+            },
+            required: ["deviceUid", "siteUid"],
+            additionalProperties: false,
           },
         },
         {
@@ -814,6 +983,35 @@ export function createMcpServer(
           },
         },
         {
+          name: "datto_site_hardware",
+          description:
+            "Manufacturer, model and serial number of the devices in one site (with hostname, device type and online state). " +
+            "The device list and device details do not include manufacturer or model; this reads each device's audit, " +
+            `paced to stay inside Datto's rate limit, up to ${siteHardwarePageSize} devices per call (default ${siteHardwareDefaultMax}). ` +
+            "Use it to find devices by manufacturer or model, or with none recorded. When the result has nextOffset, " +
+            "call again with that offset and the result's listVersion to continue; if the site's devices changed in between, " +
+            "the call is refused and you start again at offset 0. Devices are sorted by hostname.",
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: "object",
+            properties: {
+              siteUid: { type: "string", description: "The site UID (from datto_list_sites)" },
+              offset: { type: "number", description: "Start at this position in the hostname-sorted list (default 0)", default: 0 },
+              max: {
+                type: "number",
+                description: `Most devices to read in this call (default ${siteHardwareDefaultMax}, max ${siteHardwarePageSize})`,
+                default: siteHardwareDefaultMax,
+              },
+              listVersion: {
+                type: "string",
+                description:
+                  "The listVersion of the result you are continuing from (with its nextOffset). Refuses the call if the site's devices have changed since.",
+              },
+            },
+            required: ["siteUid"],
+          },
+        },
+        {
           name: "datto_get_site_patches",
           description:
             "Get Windows patch installation status across all devices in a site",
@@ -832,7 +1030,8 @@ export function createMcpServer(
         {
           name: "datto_set_device_udf",
           description:
-            "Sets user-defined fields (UDF1-UDF300) on a device. Only the fields you send change; omitted UDFs keep their current values. An empty string deletes a field.",
+            "WRITE: sets user-defined fields (UDF1-UDF300) on a device. Only the fields you send change; omitted UDFs keep their current values. An empty string deletes a field. The device is checked first. UDFs listed in this server's DATTO_HIDDEN_UDFS are refused. The result lists which UDFs were set or cleared, not their values. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
+          annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
           inputSchema: {
             type: "object",
             properties: {
@@ -843,14 +1042,16 @@ export function createMcpServer(
               udf: {
                 type: "object",
                 description:
-                  'UDF values keyed udf1 through udf300, e.g. { "udf3": "Finance" }',
+                  `UDF values keyed udf1 through udf300 (at most ${MAX_UDF_VALUE_LENGTH} characters each), e.g. { "udf3": "Finance" }`,
                 additionalProperties: { type: "string" },
               },
             },
             required: ["deviceUid", "udf"],
+            additionalProperties: false,
           },
         },
-      ],
+        // datto_move_device is listed only where it is turned on (see moveDeviceEnabled).
+      ].filter((tool) => tool.name !== "datto_move_device" || moveDeviceEnabled()),
     };
   });
 
@@ -949,7 +1150,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(devices ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(redactUdfs(devices ?? [], hiddenUdfKeys()), null, 2) },
             ],
           };
         }
@@ -1004,8 +1205,10 @@ export function createMcpServer(
             content: [
               {
                 type: "text",
+                // The matches are a fixed field list with no `udf` today; redact
+                // anyway so a field added later cannot expose a hidden UDF.
                 text: JSON.stringify(
-                  { count: devices.length, devices },
+                  redactUdfs({ count: devices.length, devices }, hiddenUdfKeys()),
                   null,
                   2
                 ),
@@ -1017,9 +1220,10 @@ export function createMcpServer(
         case "datto_get_device": {
           const { deviceUid } = args as { deviceUid: string };
           const device = await client.devices.get(deviceUid);
+          // UDFs named in DATTO_HIDDEN_UDFS (licence keys, passwords, ...) are hidden.
           return {
             content: [
-              { type: "text", text: JSON.stringify(device ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(redactUdfs(device ?? {}, hiddenUdfKeys()), null, 2) },
             ],
           };
         }
@@ -1083,8 +1287,13 @@ export function createMcpServer(
         }
 
         case "datto_resolve_alert": {
-          const { alertUid } = args as { alertUid: string };
-          const result = await client.alerts.resolve(alertUid);
+          const input = onlyKeys(args, ["alertUid"]);
+          const alertUid = requireUid(input.alertUid, "alertUid");
+          const result = await dattoApiWrite(
+            creds,
+            "POST",
+            `/v2/alert/${encodeURIComponent(alertUid)}/resolve`
+          );
           return {
             content: [
               { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
@@ -1155,40 +1364,106 @@ export function createMcpServer(
         }
 
         case "datto_run_quickjob": {
-          const { deviceUid, jobName, componentUid, variables } = args as {
-            deviceUid: string;
-            jobName: string;
-            componentUid: string;
-            variables?: Record<string, string>;
-          };
+          const input = onlyKeys(args, ["deviceUid", "siteUid", "jobName", "componentUid", "variables"]);
+          const deviceUid = requireUid(input.deviceUid, "deviceUid");
+          const componentUid = requireUid(input.componentUid, "componentUid");
+          const jobName = requireJobName(input.jobName);
+          const siteUid =
+            input.siteUid === undefined ? undefined : requireUid(input.siteUid, "siteUid");
+
+          // Only a component from the account catalogue can run: no free-form
+          // script, and every variable must be one it declares.
+          const component = await findComponent(client, componentUid);
+          const variables = validateQuickJobVariables(input.variables, component as RawComponent);
+          const device = await getDeviceForWrite(client, deviceUid);
+          // A pre-send check, read as late as possible: Datto's quick-job endpoint takes only
+          // the device, so a move between this read and the PUT is not caught.
+          if (siteUid && device.siteUid !== siteUid) {
+            throw new WriteValidationError(
+              `Device ${deviceUid} is not in site ${siteUid}; it is in site ${device.siteUid ?? "unknown"}. Nothing was run.`
+            );
+          }
 
           // Public inputSchema keeps `variables` as a friendly key/value map
-          // (a nicer calling convention for an LLM) — convert to the array
-          // of {name, value} pairs the live API actually requires. See the
-          // QuickJobRequestBody comment above for why this nesting exists.
+          // (a nicer calling convention for an LLM) — validateQuickJobVariables
+          // converts it to the array of {name, value} pairs the live API
+          // requires. See the QuickJobRequestBody comment above for why this
+          // nesting exists.
           const jobRequest: QuickJobRequestBody = {
             // Datto records the API account as the job's creator and offers no
             // way to override it, so the caller's identity goes in the name -
             // the one field that reaches the console's activity list. No-op
             // when no gateway supplied one.
             jobName: attributeJobName(jobName, requestContext?.callerUpn),
-            jobComponent: {
-              componentUid,
-              variables: Object.entries(variables ?? {}).map(
-                ([name, value]) => ({ name, value })
-              ),
-            },
+            jobComponent: { componentUid, variables },
           };
 
-          const result = await client.devices.createQuickJob(
-            deviceUid,
-            // The published library type for this parameter is the wrong
-            // flat shape — see the QuickJobRequestBody comment above.
-            jobRequest as unknown as QuickJobRequest
+          // Sent once with fetch, not through the SDK: the SDK retries a 5xx,
+          // which for a quick job could start it twice (see writes.ts).
+          const result = await dattoApiWrite(
+            creds,
+            "PUT",
+            `/v2/device/${encodeURIComponent(deviceUid)}/quickjob`,
+            jobRequest
           );
           return {
             content: [
               { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+            ],
+          };
+        }
+
+        case "datto_move_device": {
+          // Off unless the deployment turns it on: refused before anything is read or sent.
+          if (!moveDeviceEnabled()) {
+            throw new WriteValidationError(
+              "datto_move_device is turned off on this server. An administrator can turn it on with " +
+                "DATTO_ENABLE_MOVE_DEVICE=true where access to it is limited to admins. Nothing was changed."
+            );
+          }
+          const input = onlyKeys(args, ["deviceUid", "siteUid"]);
+          const deviceUid = requireUid(input.deviceUid, "deviceUid");
+          const siteUid = requireUid(input.siteUid, "siteUid");
+          const device = await getDeviceForWrite(client, deviceUid);
+          if (device.siteUid === siteUid) {
+            throw new WriteValidationError(
+              `Device ${deviceUid} is already in site ${siteUid}. Nothing was changed.`
+            );
+          }
+          let site: { uid?: string; name?: string };
+          try {
+            site = (await client.sites.get(siteUid)) as { uid?: string; name?: string };
+          } catch (error) {
+            if (isNotFound(error)) {
+              throw new WriteValidationError(`No site with UID ${siteUid}. Nothing was changed.`);
+            }
+            throw error;
+          }
+          await dattoApiWrite(
+            creds,
+            "PUT",
+            `/v2/device/${encodeURIComponent(deviceUid)}/site/${encodeURIComponent(siteUid)}`
+          );
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    deviceUid,
+                    // Where the device was when checked just before the move. Datto's move
+                    // response does not say where it came from, so this is an observation,
+                    // not a confirmed source.
+                    preflightSiteUid: device.siteUid,
+                    preflightSiteName: device.siteName,
+                    toSiteUid: siteUid,
+                    toSiteName: site?.name,
+                    note: "preflightSite* is the site the device was in when checked just before the move; Datto does not report the source site.",
+                  },
+                  null,
+                  2
+                ),
+              },
             ],
           };
         }
@@ -1294,7 +1569,8 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(audit ?? {}, null, 2) },
+              // Redacted in case the audit embeds the device record and its udf block.
+              { type: "text", text: JSON.stringify(redactUdfs(audit ?? {}, hiddenUdfKeys()), null, 2) },
             ],
           };
         }
@@ -1312,6 +1588,75 @@ export function createMcpServer(
           };
         }
 
+        case "datto_site_hardware": {
+          const { siteUid, offset, max, listVersion } = args as {
+            siteUid: string;
+            offset?: number;
+            max?: number;
+            listVersion?: unknown;
+          };
+          if (!siteUid?.trim()) {
+            return { content: [{ type: "text", text: "Error: siteUid must not be empty" }], isError: true };
+          }
+          // DATTO_SITE_HARDWARE_BUDGET_MS / DATTO_SITE_HARDWARE_PAGE_SIZE; a bad value is reported once.
+          const config = siteHardwareConfig();
+          warnSiteHardwareConfig(config.warnings);
+          const result = await siteHardware(
+            siteUid,
+            {
+              // One more than the limit, so a site larger than the limit is reported as truncated.
+              listDevices: (signal, beforeSend) =>
+                listSiteDevicesPaced(creds, siteUid, SITE_DEVICE_LIST_LIMIT + 1, signal, beforeSend),
+              // One attempt per audit (dattoApiGet), not the SDK, whose 5xx retry would
+              // ignore a backoff recorded by another call in the meantime. Printers and ESXi
+              // hosts have their own audit routes; every other class uses the device audit.
+              audit: (deviceUid, beforeSend, deviceClass) =>
+                dattoApiGet(creds, `/v2/audit/${auditRouteFor(deviceClass)}/${encodeURIComponent(deviceUid)}`, beforeSend),
+            },
+            {
+              offset,
+              max,
+              budgetMs: config.budgetMs,
+              pageSize: config.pageSize,
+              ...(typeof listVersion === "string" && listVersion.trim() ? { listVersion: listVersion.trim() } : {}),
+            }
+          );
+          if (result.listChanged) {
+            return {
+              content: [{ type: "text", text: `Error: ${result.listChanged.message}
+
+${JSON.stringify(result, null, 2)}` }],
+              isError: true,
+            };
+          }
+          if (result.rateLimited) {
+            // A rate limit is an error, so callers back off before continuing; the rows read so
+            // far are kept after the message.
+            return {
+              // Error results are not wrapped by applyUntrustedContentMarkers, so the partial rows
+              // (device-reported hostnames and audit fields) are wrapped here.
+              content: [
+                {
+                  type: "text",
+                  text:
+                    `Error: ${result.rateLimited.message}
+
+Partial result:
+` +
+                    (markersEnabled()
+                      ? wrapUntrustedContent("datto_site_hardware", JSON.stringify(result, null, 2))
+                      : JSON.stringify(result, null, 2)),
+                },
+              ],
+              isError: true,
+              ...(result.rateLimited.retryAfterSeconds !== undefined
+                ? { structuredContent: { error_type: "rate_limited", retry_after_seconds: result.rateLimited.retryAfterSeconds } }
+                : {}),
+            };
+          }
+          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        }
+
         case "datto_get_site_patches": {
           const { siteUid } = args as { siteUid: string };
           const result = await getSitePatches(creds, siteUid);
@@ -1323,21 +1668,29 @@ export function createMcpServer(
         }
 
         case "datto_set_device_udf": {
-          const { deviceUid, udf } = args as {
-            deviceUid: string;
-            udf: unknown;
-          };
-          const uid = parseDeviceUid(deviceUid);
-          const fields = parseUdfFields(udf);
-          // Datto documents a bare 200 with no body for this endpoint, so
-          // confirm from the validated inputs rather than the response.
-          await client.devices.setUdf(uid, fields);
+          const input = onlyKeys(args, ["deviceUid", "udf"]);
+          const uid = parseDeviceUid(input.deviceUid);
+          const fields = parseUdfFields(input.udf);
+          // UDFs listed in DATTO_HIDDEN_UDFS hold secrets: refused (opt-in;
+          // unset refuses nothing). Checked before any request is sent.
+          refuseHiddenUdfs(fields, hiddenUdfKeys());
+          await getDeviceForWrite(client, uid);
+          // Sent once with fetch, not the SDK (which retries a 5xx). Datto
+          // documents a bare 200 with no body for this endpoint, so confirm
+          // from the validated inputs: which UDFs changed, not their values,
+          // so values (which may be sensitive) stay out of tool results.
+          await dattoApiWrite(creds, "POST", `/v2/device/${encodeURIComponent(uid)}/udf`, fields);
+          const keys = Object.keys(fields) as (keyof typeof fields)[];
           return {
             content: [
               {
                 type: "text",
                 text: JSON.stringify(
-                  { deviceUid: uid, updated: fields },
+                  {
+                    deviceUid: uid,
+                    set: keys.filter((k) => fields[k] !== ""),
+                    cleared: keys.filter((k) => fields[k] === ""),
+                  },
                   null,
                   2
                 ),
@@ -1353,10 +1706,16 @@ export function createMcpServer(
           };
       }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        // rateLimitDetails makes a 429 / IP block say "HTTP 429" or "HTTP 403"
+        // and "Try again in N s." whichever SDK version threw it, and gives
+        // the same N as retry_after_seconds on the structured error.
+        const { message, retryAfterSeconds } = rateLimitDetails(error);
         return {
           content: [{ type: "text", text: `Error: ${message}` }],
           isError: true,
+          ...(retryAfterSeconds !== undefined
+            ? { structuredContent: { error_type: "rate_limited", retry_after_seconds: retryAfterSeconds } }
+            : {}),
         };
       }
     })();
