@@ -527,6 +527,13 @@ describe("settleRateLimit", () => {
     expect(settleRateLimit(tooManyErr)).toBe(tooManyErr);
   });
 
+  it("keeps a 403 already judged not to be a rate limit, even if a cooldown started since", () => {
+    const judged = Object.assign(new Error("Datto RMM API error: 403 Forbidden"), { statusCode: 403, rateLimited: false });
+    noteRateLimited();
+    expect(settleRateLimit(judged)).toBeUndefined();
+    expect(isRateLimitError(judged)).toBe(false);
+  });
+
   it("lets datto_list_device_jobs report a presumed block after the cooldown has ended", async () => {
     noteRateLimited();
     const now = Math.floor(Date.now() / 1000);
