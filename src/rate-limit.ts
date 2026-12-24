@@ -128,6 +128,8 @@ interface ErrorShape {
   name?: unknown;
   cooldownMs?: unknown;
   presumed?: unknown;
+  /** false: already decided not to be a rate limit when the response arrived. */
+  rateLimited?: unknown;
   message?: unknown;
   response?: unknown;
 }
@@ -175,6 +177,7 @@ export function isRateLimitError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const e = error as ErrorShape;
   if (e instanceof DattoIpBlockedError) return true;
+  if (e.rateLimited === false) return false;
   return isConfirmedRateLimit(e) || (e.statusCode === 403 && ipBlockSuspected());
 }
 

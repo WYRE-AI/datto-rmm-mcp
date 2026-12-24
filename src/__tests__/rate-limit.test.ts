@@ -350,7 +350,7 @@ describe("IP-block 403 on a direct call", () => {
   });
 
   /** 401 on the first GET, then a 403 whose body fails mid-read on the retry. */
-  function stubRetried403WithBrokenBody() {
+  function stubRetried403WithBrokenBody(whileReading: () => void = () => {}) {
     let calls = 0;
     return stubFetch((url) => {
       if (!url.startsWith(PATCHES)) return undefined;
@@ -358,9 +358,10 @@ describe("IP-block 403 on a direct call", () => {
       if (calls === 1) return jsonResponse({ message: "Unauthorized" }, 401);
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
+          whileReading();
           controller.error(new Error("connection reset"));
         },
-      });
+      }, { highWaterMark: 0 });
       return new Response(body, { status: 403, statusText: "Forbidden", headers: { "Content-Type": "text/plain" } });
     });
   }
@@ -385,6 +386,15 @@ describe("IP-block 403 on a direct call", () => {
     expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
     // Presumed, not confirmed: the cooldown is not restarted.
     expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
+  });
+
+  it("does not turn an unreadable 403 into a block when the cooldown starts during the read", async () => {
+    stubRetried403WithBrokenBody(() => noteRateLimited());
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(ipBlockSuspected()).toBe(true);
+    expect(result?.isError).toBe(true);
+    expect(result?.content?.[0]?.text).toContain("403 Forbidden (response body could not be read)");
+    expect(result?.structuredContent).toBeUndefined();
   });
 
   it("leaves a permissions 403 alone when no rate limit has been seen", async () => {

@@ -95,7 +95,8 @@ async function throwIfRateLimited(response: Response, path: string): Promise<voi
         new Error(`Datto RMM API error: 403 ${response.statusText} (response body could not be read)`, {
           cause: readError,
         }),
-        { statusCode: 403 }
+        // Settled when the 403 arrived: isRateLimitError must not ask again.
+        { statusCode: 403, rateLimited: false }
       );
     }
     const confirmed = looksLikeIpBlock(body);
