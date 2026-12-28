@@ -73,6 +73,11 @@
 
 ### Fixed
 
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
 - **`datto_get_site_patches` 404** (WYREAI-805). It called the nonexistent plural `/v2/sites/{uid}/patches`; Datto's site routes are singular, so it now calls `/v2/site/{uid}/patches`.
 - **HTTP 429 is never retried.** Datto RMM blocks the source IP (HTTP 403, about 5 minutes) when requests continue after a 429, and the pinned `@wyre-ai/node-datto-rmm` 1.1.0 client retries a 429 three times by default. The client is now created with `rateLimit: { maxRetries: 0 }`, the direct patches calls report a 429 without retrying, and `datto_list_device_jobs` stops at the first 429 instead of looking up the remaining jobs. Rate-limit tool errors now say `HTTP 429` (or `HTTP 403` for an IP block) and `Try again in N s.` (the `Retry-After` where the call reads it, otherwise 60 s, or the 300 s block), and carry `structuredContent: { error_type: "rate_limited", retry_after_seconds: N }` with the same N (at least 1), so clients can back off without parsing the text. A 403 counts as the IP block when its body mentions a rate limit ("blocked" alone does not count), or when it arrives in the cooldown after a 429 or confirmed block (direct and SDK calls alike); only a 429 or confirmed block starts or renews that cooldown, and other 403s stay permission errors. A 403 whose body cannot be read is still reported as HTTP 403 (with the read error as its cause), and keeps the cooldown decision made when it arrived. Complements WYRE-AI/node-datto-rmm#105.
 - **SDK:** bumped `@wyre-technology/node-datto-rmm` to
