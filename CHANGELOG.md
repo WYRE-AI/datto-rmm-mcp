@@ -2,6 +2,7 @@
 
 ### Security
 
+- Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`
   — `elicitSelection` / `elicitText` / `elicitConfirmation`) was stored in a
@@ -73,7 +74,13 @@
 
 ### Fixed
 
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
 - **`datto_get_site_patches` 404** (WYREAI-805). It called the nonexistent plural `/v2/sites/{uid}/patches`; Datto's site routes are singular, so it now calls `/v2/site/{uid}/patches`.
+- **HTTP 429 is never retried.** Datto RMM blocks the source IP (HTTP 403, about 5 minutes) when requests continue after a 429, and the pinned `@wyre-ai/node-datto-rmm` 1.1.0 client retries a 429 three times by default. The client is now created with `rateLimit: { maxRetries: 0 }`, the direct patches calls report a 429 without retrying, and `datto_list_device_jobs` stops at the first 429 instead of looking up the remaining jobs. Rate-limit tool errors now say `HTTP 429` (or `HTTP 403` for an IP block) and `Try again in N s.` (the `Retry-After` where the call reads it, otherwise 60 s, or the 300 s block), and carry `structuredContent: { error_type: "rate_limited", retry_after_seconds: N }` with the same N (at least 1), so clients can back off without parsing the text. A 403 counts as the IP block when its body mentions a rate limit ("blocked" alone does not count), or when it arrives in the cooldown after a 429 or confirmed block (direct and SDK calls alike); only a 429 or confirmed block starts or renews that cooldown, and other 403s stay permission errors. A 403 whose body cannot be read is still reported as HTTP 403 (with the read error as its cause), and keeps the cooldown decision made when it arrived. Complements WYRE-AI/node-datto-rmm#105.
 - **SDK:** bumped `@wyre-technology/node-datto-rmm` to
   [v1.0.5](https://github.com/wyre-technology/node-datto-rmm/releases/tag/v1.0.5),
   which reads HTTP response bodies exactly once. Previously a failed first read left
@@ -95,6 +102,8 @@
   Part of the fleet-wide fix mirroring wyre-technology/ninjaone-mcp#35.
 
 ### Changed
+
+- **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #118.
 
 - **Publishing:** the package now publishes to the GitHub Packages npm registry
   (`@semantic-release/npm` `npmPublish: true`), aligning with the rest of the
