@@ -35,7 +35,9 @@ import {
 } from "./alert-card.js";
 import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
 import { getDevicePatches, getSitePatches } from "./patches.js";
+import { parseDeviceUid, parseUdfFields } from "./udf.js";
 import { listDeviceJobs } from "./device-jobs.js";
+import { rateLimitDetails } from "./rate-limit.js";
 import {
   applyUntrustedContentMarkers,
   type ToolResultLike,
@@ -124,6 +126,9 @@ function createClient(creds: DattoCredentials): DattoRmmClient {
     apiKey: creds.apiKey,
     apiSecretKey: creds.apiSecretKey,
     platform: creds.platform,
+    // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
+    // when requests continue after one. Older SDKs retry 3 times by default.
+    rateLimit: { maxRetries: 0 },
   });
 }
 
@@ -828,6 +833,27 @@ export function createMcpServer(
             required: ["siteUid"],
           },
         },
+        {
+          name: "datto_set_device_udf",
+          description:
+            "Sets user-defined fields (UDF1-UDF300) on a device. Only the fields you send change; omitted UDFs keep their current values. An empty string deletes a field.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              deviceUid: {
+                type: "string",
+                description: "The device UID",
+              },
+              udf: {
+                type: "object",
+                description:
+                  'UDF values keyed udf1 through udf300, e.g. { "udf3": "Finance" }',
+                additionalProperties: { type: "string" },
+              },
+            },
+            required: ["deviceUid", "udf"],
+          },
+        },
       ],
     };
   });
@@ -1300,6 +1326,30 @@ export function createMcpServer(
           };
         }
 
+        case "datto_set_device_udf": {
+          const { deviceUid, udf } = args as {
+            deviceUid: string;
+            udf: unknown;
+          };
+          const uid = parseDeviceUid(deviceUid);
+          const fields = parseUdfFields(udf);
+          // Datto documents a bare 200 with no body for this endpoint, so
+          // confirm from the validated inputs rather than the response.
+          await client.devices.setUdf(uid, fields);
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  { deviceUid: uid, updated: fields },
+                  null,
+                  2
+                ),
+              },
+            ],
+          };
+        }
+
         default:
           return {
             content: [{ type: "text", text: `Unknown tool: ${name}` }],
@@ -1307,10 +1357,16 @@ export function createMcpServer(
           };
       }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        // rateLimitDetails makes a 429 / IP block say "HTTP 429" or "HTTP 403"
+        // and "Try again in N s." whichever SDK version threw it, and gives
+        // the same N as retry_after_seconds on the structured error.
+        const { message, retryAfterSeconds } = rateLimitDetails(error);
         return {
           content: [{ type: "text", text: `Error: ${message}` }],
           isError: true,
+          ...(retryAfterSeconds !== undefined
+            ? { structuredContent: { error_type: "rate_limited", retry_after_seconds: retryAfterSeconds } }
+            : {}),
         };
       }
     })();
