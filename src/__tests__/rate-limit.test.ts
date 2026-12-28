@@ -241,6 +241,8 @@ describe("retryAfterSeconds", () => {
     expect(retryAfterSeconds(null, now)).toBeUndefined();
     expect(retryAfterSeconds("soon", now)).toBeUndefined();
     expect(retryAfterSeconds("-3", now)).toBeUndefined();
+    expect(retryAfterSeconds("9".repeat(30), now)).toBeUndefined();
+    expect(retryAfterSeconds("9".repeat(400), now)).toBeUndefined();
   });
 
   it("treats a value too large for a whole number of seconds as absent", () => {

@@ -2,6 +2,7 @@
 
 ### Security
 
+- Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`
   — `elicitSelection` / `elicitText` / `elicitConfirmation`) was stored in a
@@ -78,6 +79,11 @@
 
 ### Fixed
 
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
 - **The alert card no longer shows a refused resolve as done.** When `datto_resolve_alert` returns an error, the card keeps the alert open, re-enables the button and says to check Datto RMM first.
 - **Compose passes on the hidden-UDF and site hardware settings.** `DATTO_HIDDEN_UDFS`, `DATTO_SITE_HARDWARE_BUDGET_MS` and `DATTO_SITE_HARDWARE_PAGE_SIZE` set in the project `.env` had no effect in the Compose service.
 - **`datto_get_site_patches` 404** (WYREAI-805). It called the nonexistent plural `/v2/sites/{uid}/patches`; Datto's site routes are singular, so it now calls `/v2/site/{uid}/patches`.
@@ -104,6 +110,8 @@
   Part of the fleet-wide fix mirroring wyre-technology/ninjaone-mcp#35.
 
 ### Changed
+
+- **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #118.
 
 - **Publishing:** the package now publishes to the GitHub Packages npm registry
   (`@semantic-release/npm` `npmPublish: true`), aligning with the rest of the
