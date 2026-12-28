@@ -26,6 +26,14 @@ import {
 } from "@wyre-ai/node-datto-rmm";
 import { elicitSelection } from "./utils/elicitation.js";
 import {
+  ACTIVITY_RETENTION_DAYS,
+  DEFAULT_ACTIVITY_LOOKBACK_DAYS,
+  DEFAULT_MAX_ACTIVITIES,
+  MAX_MAX_ACTIVITIES,
+  listActivityLogs,
+  validateActivityLogsArgs,
+} from "./activity-logs.js";
+import {
   ALERT_CARD_META,
   ALERT_CARD_RESOURCE_URI,
   MCP_APP_RESOURCE_MIME,
@@ -34,14 +42,6 @@ import {
   buildAlertCard,
 } from "./alert-card.js";
 import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
-import {
-  ACTIVITY_RETENTION_DAYS,
-  DEFAULT_ACTIVITY_LOOKBACK_DAYS,
-  DEFAULT_MAX_ACTIVITIES,
-  MAX_MAX_ACTIVITIES,
-  listActivityLogs,
-  validateActivityLogsArgs,
-} from "./activity-logs.js";
 import { getDevicePatches, getSitePatches } from "./patches.js";
 import { parseDeviceUid, parseUdfFields } from "./udf.js";
 import { listDeviceJobs } from "./device-jobs.js";
