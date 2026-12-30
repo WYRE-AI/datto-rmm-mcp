@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { signedWorkerFetch } from "./worker-request.js";
 import worker, { type Env } from "../worker.js";
 
 const MCP_HEADERS = {
@@ -15,7 +16,7 @@ const MCP_HEADERS = {
 };
 
 async function mcp(body: unknown, env: Env = {}): Promise<Response> {
-  return worker.fetch(
+  return signedWorkerFetch(
     new Request("http://worker.local/mcp", {
       method: "POST",
       headers: MCP_HEADERS,
@@ -45,7 +46,7 @@ describe("Cloudflare Worker entrypoint", () => {
       {}
     );
     expect(res.status).toBe(204);
-    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 
   it("404s unknown paths", async () => {
@@ -147,5 +148,6 @@ describe("Cloudflare Worker entrypoint", () => {
       { AUTH_MODE: "gateway" }
     );
     expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: "Missing credentials" });
   });
 });

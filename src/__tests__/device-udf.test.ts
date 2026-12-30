@@ -4,7 +4,7 @@
  * with only the Datto RMM host stubbed (same technique as job-tools.test.ts).
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import { signedWorkerFetch } from "./worker-request.js";
 import { parseDeviceUid, parseUdfFields } from "../udf.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function rpc(method: string, params: Record<string, unknown> = {}) {
-  const res = await worker.fetch(
+  const res = await signedWorkerFetch(
     new Request("http://worker.local/mcp", {
       method: "POST",
       headers: {

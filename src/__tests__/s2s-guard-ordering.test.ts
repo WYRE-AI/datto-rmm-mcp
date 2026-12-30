@@ -136,7 +136,7 @@ describe('S2S guard ordering vs. lazy Datto RMM OAuth token acquisition', () => 
     tokenCalls = 0;
     sitesCalls = 0;
     const res = await callListSites({
-      'x-gateway-s2s': mintS2sHeader('wrong-secret', Math.floor(Date.now() / 1000)),
+      'x-gateway-s2s': mintS2sHeader(`wrong-${TEST_SECRET}`, Math.floor(Date.now() / 1000)),
       ...VALID_DATTO_HEADERS,
     });
     expect(res.status).toBe(401);

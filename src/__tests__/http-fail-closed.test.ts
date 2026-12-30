@@ -165,6 +165,27 @@ function resetEnv(): void {
 }
 
 describe("HTTP startup", () => {
+  it.each(["gatway", "basic"])("refuses to start with AUTH_MODE=%s", async (mode) => {
+    resetEnv();
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    process.env.AUTH_MODE = mode;
+    const logs = captureStderr();
+    mockExit();
+
+    await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
+    expect(logs.text()).toContain('Invalid AUTH_MODE: expected "env" or "gateway".');
+  });
+
+  it.each([undefined, "", "env", "gateway"])("starts with AUTH_MODE=%s", async (mode) => {
+    resetEnv();
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    if (mode !== undefined) process.env.AUTH_MODE = mode;
+    const { port } = await listen();
+    const res = await sendHttp({ port, method: "GET", path: "/health" });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).authMode).toBe(mode || "env");
+  });
+
   it("refuses to start when CONDUIT_S2S_SECRET is empty", async () => {
     resetEnv();
     const logs = captureStderr();
@@ -338,7 +359,7 @@ describe("HTTP /mcp authentication", () => {
       method: "POST",
       path: "/mcp",
       headers: mcpHeaders({
-        "x-gateway-s2s": mintS2sHeader("wrong-secret"),
+        "x-gateway-s2s": mintS2sHeader(`wrong-${S2S_SECRET}`),
         "x-datto-api-key": "header-key",
         "x-datto-api-secret": "header-secret",
       }),

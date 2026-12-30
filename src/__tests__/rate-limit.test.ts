@@ -6,7 +6,7 @@
  * the tool error says "HTTP 429" and "Try again in N s.".
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import worker from "../worker.js";
+import { signedWorkerFetch } from "./worker-request.js";
 import {
   describeError,
   ipBlockSuspected,
@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
+  return signedWorkerFetch(
     new Request("http://worker.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },

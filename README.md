@@ -15,24 +15,38 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 >    ([classic token](https://github.com/settings/tokens/new?scopes=read:packages&description=datto-rmm-mcp%20deploy)).
 >    Any GitHub account works — you do **not** need to be a member of the
 >    `wyre-technology` org to read its public packages.
-> 2. Add it as a build variable when prompted by the deploy flow:
->    - **Cloudflare Workers** → set a build variable named **`NODE_AUTH_TOKEN`** to your PAT
->      (Workers → Settings → Build → Variables and Secrets).
->    - **DigitalOcean App Platform** → set an encrypted env var named **`GITHUB_TOKEN`**
->      with scope **Build Time** to your PAT (the `.do/deploy.template.yaml` already declares it).
->      Also set a runtime secret **`CONDUIT_S2S_SECRET`** (`openssl rand -hex 32`).
->      HTTP exits if that value is missing or a known placeholder.
+> 2. In DigitalOcean App Platform, set the encrypted **Build Time** variable
+>    `GITHUB_TOKEN` to your token. The deploy template already declares it.
+> 3. Set the runtime secret `CONDUIT_S2S_SECRET` (`openssl rand -hex 32`).
+>    HTTP exits if that value is missing or a known placeholder.
 
 [![Deploy to DO](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/WYRE-AI/datto-rmm-mcp/tree/main)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/WYRE-AI/datto-rmm-mcp)
+## Deployment models
 
-> [!NOTE]
-> The DigitalOcean target builds the full Docker image and runs the complete MCP
-> server over HTTP — this is the recommended path for operators. This repo has no
-> Cloudflare Workers entrypoint (`src/worker.ts`), so the Workers button is not a
-> supported target yet; prefer DigitalOcean or the prebuilt container image
-> (`ghcr.io/wyre-ai/datto-rmm-mcp`).
+### Behind Conduit (supported)
+
+Conduit runs `datto-rmm-mcp` as a container sidecar and calls it through the Conduit gateway. The gateway signs every `/mcp` request with `X-Gateway-S2S`, and the sidecar is provisioned with its own `CONDUIT_S2S_SECRET`. Behind Conduit, CONDUIT_S2S_SECRET is the per-vendor key Conduit issues, not a shared master secret. This is the supported production path.
+
+### Self-hosted Node container (supported, with S2S)
+
+Set `MCP_TRANSPORT=http` and provide a real `CONDUIT_S2S_SECRET` (generate one with `openssl rand -hex 32`). Choose `AUTH_MODE=gateway` for per-request Datto headers or `AUTH_MODE=env` for environment credentials. The image defaults to `env`.
+
+The HTTP server refuses to start if the secret is missing or a known placeholder. For local development only, `MCP_ALLOW_INSECURE_DEV=1` permits an empty secret with a loopback listener. Set `MCP_HTTP_HOST=127.0.0.1` in the container. Placeholders are always rejected.
+
+### Self-hosted Cloudflare Worker (not supported for production)
+
+`wrangler.json` points to `src/worker.ts`. Set `CONDUIT_S2S_SECRET` as a Worker secret. Every `/mcp` request except an OPTIONS preflight requires a valid `X-Gateway-S2S` header signed with that secret. A missing secret, a placeholder, or a secret shorter than 32 characters returns 503. A missing, invalid or expired signature returns 401. The Deploy to Cloudflare button has been removed because the deploy flow does not prompt for the secret.
+
+Optional Worker settings include the following.
+
+- `AUTH_MODE` defaults to `env`. For Datto tool calls, supply `DATTO_API_KEY` and `DATTO_API_SECRET` (or `X_API_KEY` and `X_API_SECRET`) and optionally `DATTO_PLATFORM`. In `gateway` mode, send `X-Datto-API-Key` and `X-Datto-API-Secret` on each request, with optional `X-Datto-Platform`.
+- `CORS_ALLOWED_ORIGINS` accepts comma-separated exact origins. By default the Worker sends no `Access-Control-Allow-Origin` header.
+- `MCP_ALLOW_INSECURE_DEV=1` permits an empty secret for local development only. A configured secret still requires a valid signature, and placeholders and secrets shorter than 32 characters are always rejected.
+
+### Durable Objects
+
+This repo does not ship a Durable Object entry.
 
 ## Features
 
@@ -105,7 +119,7 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`. With a real `CONDUIT_S2S_SECRET`, this is honored and defaults to `0.0.0.0` when unset, so container deploys stay unchanged. The container image sets `0.0.0.0`. |
 | `MCP_HTTP_PORT` | No | HTTP port. Defaults to `8080`. |
 
-`/health` stays unauthenticated and does not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
+`/health` is a health check (no credentials required) and does not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
 When used with the MCP Gateway in single-tenant `AUTH_MODE=env`, credentials may also be injected via `X_API_KEY` and `X_API_SECRET` environment variables. That path still requires a valid `X-Gateway-S2S` header on HTTP.
 
@@ -221,7 +235,7 @@ it is never baked into the image.
 > [!NOTE]
 > The image defaults to `MCP_TRANSPORT=http` on port 8080. Publish it on loopback
 > (`-p 127.0.0.1:8080:8080`) unless a proxy sits in front. Health check:
-> `curl http://127.0.0.1:8080/health` (no credentials). HTTP will not start until
+> `curl http://127.0.0.1:8080/health` (no credentials required). HTTP will not start until
 > `CONDUIT_S2S_SECRET` is a real secret.
 
 Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a warning. A non-loopback `MCP_HTTP_HOST` makes startup exit:
