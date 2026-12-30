@@ -12,7 +12,7 @@
  * stubbed, so this asserts the body actually sent.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import { signedWorkerFetch } from "./worker-request.js";
 
 const ENV_GATEWAY = { AUTH_MODE: "gateway" };
 const ENV_ENV_CREDS = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -47,7 +47,7 @@ async function runQuickJob(
   headers: Record<string, string>,
   jobName = "Restart Service"
 ) {
-  return worker.fetch(
+  return signedWorkerFetch(
     new Request("http://worker.local/mcp", {
       method: "POST",
       headers: {

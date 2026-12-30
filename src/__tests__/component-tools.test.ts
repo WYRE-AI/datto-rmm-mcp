@@ -18,7 +18,7 @@
  * only the network boundary (the Datto RMM host) stubbed.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import { signedWorkerFetch } from "./worker-request.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
+  return signedWorkerFetch(
     new Request("http://worker.local/mcp", {
       method: "POST",
       headers: {
@@ -158,7 +158,7 @@ function stubTwoPageCatalogue() {
 
 describe("datto_list_components", () => {
   it("is listed in tools/list with a description that explains the 500-vs-403 diagnosis", async () => {
-    const res = await worker.fetch(
+    const res = await signedWorkerFetch(
       new Request("http://worker.local/mcp", {
         method: "POST",
         headers: {
