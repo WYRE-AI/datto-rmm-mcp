@@ -164,6 +164,12 @@ describe("redactToolResult", () => {
       expect(text(t)).not.toContain("a b");
     }
   });
+  it("treats only a whole null as empty, and still searches the rest of the line", () => {
+    for (const t of ["udf3=null-secret", "udf3=null secret", "udf3: null, secret", "udf3=nullsecret", '{"udf3":null,"udf03":"secret", cut']) {
+      expect(text(t)).not.toContain("secret");
+    }
+    for (const t of ["udf3=null", "udf3: null\nnext line", '{"udf3":null,"a":"kept", cut', '{"udf3":null} done']) expect(text(t)).toBe(t);
+  });
   it("does not search for very short values elsewhere", () => {
     expect(text('{"udf3":"1","count":"11"}')).toBe(JSON.stringify({ udf3: "[hidden]", count: "11" }, null, 2));
   });

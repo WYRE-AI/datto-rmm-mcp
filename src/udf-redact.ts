@@ -78,10 +78,11 @@ function redactText(text: string, keys: ReadonlySet<string>, values: ReadonlySet
   let out = text;
   if (/udf/i.test(out)) {
     const numbers = [...keys].map((k) => k.slice(3)).join("|");
-    // Name, optional closing quote (escaped or not), : or =, then a quoted value or the rest of the line.
-    const named = new RegExp(`(\\budf0*(?:${numbers})(?!\\d)\\\\*["']?[ \\t]*[:=][ \\t]*)("(?:[^"\\\\\\r\\n]|\\\\.)*"|'[^'\\r\\n]*'|[^\\r\\n]+)`, "gi");
+    // Name, optional closing quote (escaped or not), : or =, then: null on its own (at the end of the line
+    // or of its JSON field, so the rest of the line is still searched), a quoted value, or the rest of the line.
+    const named = new RegExp(`(\\budf0*(?:${numbers})(?!\\d)\\\\*["']?[ \\t]*[:=][ \\t]*)(null(?=[ \\t]*(?:$|,[ \\t]*\\\\*"[\\w.-]+\\\\*"[ \\t]*:|[}\\]]+(?:[\\s,"]|$)))|"(?:[^"\\\\\\r\\n]|\\\\.)*"|'[^'\\r\\n]*'|[^\\r\\n]+)`, "gim");
     out = out.replace(named, (whole, name: string, value: string) => {
-      if (/^(?:""|''|null\b)/.test(value)) return whole;
+      if (/^(?:""|''|null)$/i.test(value.trim())) return whole;
       return `${name}${value.startsWith('"') ? `"${HIDDEN}"` : HIDDEN}`;
     });
   }
