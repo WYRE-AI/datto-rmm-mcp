@@ -34,6 +34,7 @@
  */
 
 import type { DattoCredentials } from "./mcp-server.js";
+import { redactActivityDetails } from "./activity-redact.js";
 import { PLATFORM_URLS, dattoApiGet } from "./patches.js";
 import {
   activityTimeMs,
@@ -116,7 +117,7 @@ export interface ActivityRow {
   siteId?: number;
   hostname?: string;
   deviceId?: number;
-  /** Compacted `details` (long values cut). */
+  /** Compacted `details` (long values cut; credential-like and UDF values hidden, see activity-redact.ts). */
   details?: Record<string, unknown> | string;
 }
 
@@ -206,11 +207,12 @@ function cut(value: string, chars: number): string {
 function compactDetails(raw: ActivityLog["details"]): ActivityRow["details"] {
   if (raw === undefined || raw === null || raw === "") return undefined;
   const parsed = parseDetails(raw);
-  if (!parsed) return typeof raw === "string" ? cut(raw, DETAIL_STRING_CHARS) : undefined;
+  // Hidden before anything is cut, so a cut cannot separate a value from its name.
+  if (!parsed) return typeof raw === "string" ? cut(String(redactActivityDetails(raw)), DETAIL_STRING_CHARS) : undefined;
   const out: Record<string, unknown> = {};
   let kept = 0;
   let dropped = 0;
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of Object.entries(redactActivityDetails(parsed) as Record<string, unknown>)) {
     if (value === null || value === undefined || value === "") continue;
     if (kept >= DETAIL_MAX_KEYS) {
       dropped++;

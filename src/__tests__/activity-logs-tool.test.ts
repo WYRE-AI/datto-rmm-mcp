@@ -272,6 +272,26 @@ describe("datto_list_activity_logs", () => {
     expect(seen).toEqual([]);
   });
 
+  it("hides credential-like and UDF values in details", async () => {
+    stubFetch((url) =>
+      url.startsWith(PREFIX)
+        ? page([
+            row(1, ALEX, { details: JSON.stringify({ "job.name": "Example", "variable.name": "AdminPassword", "variable.value": "example-secret", udf3: "example-secret" }) }),
+            row(2, ALEX, { details: "changed: password=example-secret" }),
+          ])
+        : undefined
+    );
+    const out = await result(await call("datto_list_activity_logs", {}));
+    expect(JSON.stringify(out)).not.toContain("example-secret");
+    expect(out.activities[0].details).toEqual({
+      "job.name": "Example",
+      "variable.name": "AdminPassword",
+      "variable.value": "[hidden]",
+      udf3: "[hidden]",
+    });
+    expect(out.activities[1].details).toBe("changed: password=[hidden]");
+  });
+
   it("returns the hostname it matched on, even when it is only in details", async () => {
     stubFetch((url) =>
       url.startsWith(PREFIX)

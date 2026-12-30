@@ -36,6 +36,7 @@ import {
   retryAfterSeconds,
 } from "./rate-limit.js";
 
+/** Datto RMM API base URL per platform. Requests, and the bearer token with them, only go to these hosts. */
 export const PLATFORM_URLS: Record<Platform, string> = {
   pinotage: "https://pinotage-api.centrastage.net",
   merlot: "https://merlot-api.centrastage.net",
