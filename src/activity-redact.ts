@@ -8,7 +8,7 @@
  * - its field name looks like a credential (password, secret, token, API key, ...);
  * - its field is a UDF (`udf3`, `device.udf3`, `udf.value`); names and numbers of UDFs stay;
  * - it sits beside a name field that looks like either ({"name": "AdminPassword", "value": ...});
- * - it follows such a name inside text ("password=...", "-Token ...").
+ * - it follows such a name inside text ("password=...", "-Token ..."), through all its lines.
  *
  * Values that are themselves JSON text are parsed and treated the same way. This works on
  * names: a secret stored under an unrelated name, with nothing to mark it, is not recognised.
@@ -26,9 +26,13 @@ const LABEL_NAME_RE = /(?:^|[ _.-])(?:name|label|id|uid|number|index|type)$/i;
 const PAIR_NAME_RE = /(?:^|[ _.-])(?:name|key|label|variable|field)$/i;
 const PAIR_VALUE_RE = /value|(?:^|[ _.-])(?:old|new|from|to|before|after|data|content)$/i;
 
-/** name: value, name=value, or -name value; the value is quoted or runs to the end of the line. */
+/**
+ * name: value, name=value, or -name value. A value quoted on one line ends at its closing quote
+ * (escaped and doubled quotes belong to it). Any other value runs to the end of the text: a PEM
+ * key or a multi-line secret has no reliable end, and hiding too much is the safe mistake.
+ */
 const TEXT_RE = new RegExp(
-  `((?:[\\w.-]*(?:${CREDENTIAL})[\\w.-]*|\\b(?:[\\w-]+\\.)*udf[ _]?\\d+)\\\\*["']?[ \\t]*[:=][ \\t]*|(?:^|\\s)--?[\\w-]*(?:${CREDENTIAL})[\\w-]*[ \\t]+)("(?:[^"\\\\\\r\\n]|\\\\.)*"|'[^'\\r\\n]*'|[^\\r\\n]+)`,
+  `((?:[\\w.-]*(?:${CREDENTIAL})[\\w.-]*|\\b(?:[\\w-]+\\.)*udf[ _]?\\d+)\\\\*["']?[ \\t]*[:=][ \\t]*|(?:^|\\s)--?[\\w-]*(?:${CREDENTIAL})[\\w-]*[ \\t]+)("(?:[^"\\\\\\r\\n]|\\\\.|"")*"(?!["\\w])|'(?:[^'\\\\\\r\\n]|\\\\.|'')*'(?!['\\w])|(?=\\s*\\S)[\\s\\S]+)`,
   "gi"
 );
 
