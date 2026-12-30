@@ -11,7 +11,7 @@ import {
   MIN_BUDGET_MS,
 } from "../site-hardware.js";
 import { DattoIpBlockedError, DattoRateLimitedError, rateLimitDetails, resetRateLimitState } from "../rate-limit.js";
-import { hiddenUdfKeys, redactUdfs, HIDDEN } from "../udf-redact.js";
+import { hiddenUdfKeys, redactToolResult, HIDDEN } from "../udf-redact.js";
 
 function devices(n: number) {
   return Array.from({ length: n }, (_, i) => ({
@@ -1001,24 +1001,27 @@ describe("siteHardwareConfig", () => {
 
 describe("hidden UDFs", () => {
   it("reads DATTO_HIDDEN_UDFS: numbers or udfN, commas or spaces, 1-300 only", () => {
-    expect([...hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3, udf4 28;x 0 301" })].sort()).toEqual(["udf28", "udf3", "udf4"]);
+    expect([...hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3, udf4 28;300" })].sort()).toEqual(["udf28", "udf3", "udf300", "udf4"]);
+    for (const bad of ["3,x", "0", "301"]) expect(() => hiddenUdfKeys({ DATTO_HIDDEN_UDFS: bad })).toThrow(/not valid/);
     expect(hiddenUdfKeys({}).size).toBe(0);
   });
 
   it("hides listed UDFs that have a value, in a device and in a list, without changing the input", () => {
     const device = { hostname: "A", udf: { udf3: "KEY-1", udf4: null, udf5: "keep", udf28: "pw" } };
     const keys = hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3,4,28" });
-    const one = redactUdfs(device, keys);
+    const hide = <T,>(v: T): T => redactToolResult({ structuredContent: v }, keys).structuredContent as T;
+    const one = hide(device);
     expect(one.udf).toEqual({ udf3: HIDDEN, udf4: null, udf5: "keep", udf28: HIDDEN });
     expect(device.udf.udf3).toBe("KEY-1");
-    const list = redactUdfs([device, { hostname: "B" }], keys);
+    const list = hide<unknown[]>([device, { hostname: "B" }]);
     expect((list[0] as typeof device).udf.udf28).toBe(HIDDEN);
     expect(list[1]).toEqual({ hostname: "B" });
   });
 
   it("changes nothing when no UDFs are listed", () => {
     const device = { udf: { udf3: "KEY-1" } };
-    expect(redactUdfs(device, new Set())).toBe(device);
+    const result = { structuredContent: device };
+    expect(redactToolResult(result, new Set())).toBe(result);
   });
 });
 

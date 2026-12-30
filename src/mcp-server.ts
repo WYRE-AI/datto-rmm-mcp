@@ -44,7 +44,7 @@ import {
   SITE_DEVICE_LIST_LIMIT,
   type BeforeSend,
 } from "./site-hardware.js";
-import { hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
+import { hiddenUdfKeys, redactToolResult } from "./udf-redact.js";
 import {
   WriteValidationError,
   dattoApiWrite,
@@ -1105,11 +1105,19 @@ export function createMcpServer(
       };
     }
 
+    // An invalid DATTO_HIDDEN_UDFS stops every tool before any request is sent.
+    let hiddenUdfs: Set<string>;
+    try {
+      hiddenUdfs = hiddenUdfKeys();
+    } catch (error) {
+      return { content: [{ type: "text", text: `Error: ${(error as Error).message}` }], isError: true };
+    }
+
     const client = createClient(creds);
 
-    // Every branch below returns raw tool output; wrapping happens once,
-    // after this IIFE settles, via applyUntrustedContentMarkers — see
-    // untrusted-content.ts for why and for which tools.
+    // Every branch below returns raw tool output. Hidden UDFs are removed and
+    // the wrapping is added once, after this IIFE settles: see udf-redact.ts,
+    // and untrusted-content.ts for why and for which tools.
     const result = await (async (): Promise<ToolResultLike> => {
       try {
       switch (name) {
@@ -1150,7 +1158,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(redactUdfs(devices ?? [], hiddenUdfKeys()), null, 2) },
+              { type: "text", text: JSON.stringify(devices ?? [], null, 2) },
             ],
           };
         }
@@ -1205,13 +1213,7 @@ export function createMcpServer(
             content: [
               {
                 type: "text",
-                // The matches are a fixed field list with no `udf` today; redact
-                // anyway so a field added later cannot expose a hidden UDF.
-                text: JSON.stringify(
-                  redactUdfs({ count: devices.length, devices }, hiddenUdfKeys()),
-                  null,
-                  2
-                ),
+                text: JSON.stringify({ count: devices.length, devices }, null, 2),
               },
             ],
           };
@@ -1220,10 +1222,9 @@ export function createMcpServer(
         case "datto_get_device": {
           const { deviceUid } = args as { deviceUid: string };
           const device = await client.devices.get(deviceUid);
-          // UDFs named in DATTO_HIDDEN_UDFS (licence keys, passwords, ...) are hidden.
           return {
             content: [
-              { type: "text", text: JSON.stringify(redactUdfs(device ?? {}, hiddenUdfKeys()), null, 2) },
+              { type: "text", text: JSON.stringify(device ?? {}, null, 2) },
             ],
           };
         }
@@ -1569,8 +1570,7 @@ export function createMcpServer(
 
           return {
             content: [
-              // Redacted in case the audit embeds the device record and its udf block.
-              { type: "text", text: JSON.stringify(redactUdfs(audit ?? {}, hiddenUdfKeys()), null, 2) },
+              { type: "text", text: JSON.stringify(audit ?? {}, null, 2) },
             ],
           };
         }
@@ -1673,7 +1673,7 @@ Partial result:
           const fields = parseUdfFields(input.udf);
           // UDFs listed in DATTO_HIDDEN_UDFS hold secrets: refused (opt-in;
           // unset refuses nothing). Checked before any request is sent.
-          refuseHiddenUdfs(fields, hiddenUdfKeys());
+          refuseHiddenUdfs(fields, hiddenUdfs);
           await getDeviceForWrite(client, uid);
           // Sent once with fetch, not the SDK (which retries a 5xx). Datto
           // documents a bare 200 with no body for this endpoint, so confirm
@@ -1720,7 +1720,7 @@ Partial result:
       }
     })();
 
-    return applyUntrustedContentMarkers(name, result);
+    return applyUntrustedContentMarkers(name, redactToolResult(result, hiddenUdfs));
   });
 
   return server;

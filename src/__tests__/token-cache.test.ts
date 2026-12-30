@@ -145,19 +145,23 @@ describe("dattoApiGet beforeSend", () => {
 
   it("stops the first request when the check fails after authentication", async () => {
     let apiCalls = 0;
+    let tokens = 0;
     globalThis.fetch = vi.fn(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        tokens++;
         return new Response(JSON.stringify({ access_token: "t", token_type: "bearer", expires_in: 3600 }), { status: 200 });
       }
       apiCalls++;
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
     await expect(
-      dattoApiGet({ apiKey: "guard-key-2", apiSecretKey: "s", platform: "concord" }, "/v2/x", () => {
-        throw new Error("deadline");
+      dattoApiGet({ apiKey: "guard-key-2", apiSecretKey: "s", platform: "concord" }, "/v2/x", (stage) => {
+        // Passes before the token request, fails before the API request.
+        if (stage !== "auth") throw new Error("deadline");
       })
     ).rejects.toThrow(/deadline/);
+    expect(tokens).toBe(1);
     expect(apiCalls).toBe(0);
   });
 });
