@@ -148,6 +148,10 @@ export async function startHttpTransport(): Promise<HttpServer> {
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
   const host = resolveHttpBindHost(s2sSecret);
   const authMode = process.env.AUTH_MODE || "env";
+  if (authMode !== "env" && authMode !== "gateway") {
+    console.error('Refusing to start HTTP transport: Invalid AUTH_MODE: expected "env" or "gateway".');
+    process.exit(1);
+  }
   const isGatewayMode = authMode === "gateway";
 
   httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {

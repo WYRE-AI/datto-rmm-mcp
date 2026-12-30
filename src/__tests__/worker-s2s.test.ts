@@ -50,9 +50,30 @@ describe("Worker gateway signing", () => {
     expect((await post({ MCP_ALLOW_INSECURE_DEV: "1", CONDUIT_S2S_SECRET: " ChangeMe " })).status).toBe(503);
   });
 
+  it.each([undefined, "1"])("rejects a 31-character secret with dev flag %s", async (MCP_ALLOW_INSECURE_DEV) => {
+    const secret = "a".repeat(31);
+    const env = { CONDUIT_S2S_SECRET: secret, MCP_ALLOW_INSECURE_DEV };
+    expect((await post(env, signHeader(secret))).status).toBe(503);
+  });
+
+  it.each([undefined, "", "env"])("serves a signed request with a 32-character secret and AUTH_MODE=%s", async (AUTH_MODE) => {
+    const secret = "a".repeat(32);
+    expect((await post({ CONDUIT_S2S_SECRET: secret, AUTH_MODE }, signHeader(secret))).status).toBe(200);
+  });
+
+  it("rejects an unknown AUTH_MODE only after checking S2S", async () => {
+    const AUTH_MODE = "gatway";
+    expect((await post({ AUTH_MODE })).status).toBe(503);
+    const env = { ...configured, AUTH_MODE };
+    expect((await post(env)).status).toBe(401);
+    const res = await post(env, signHeader());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Invalid AUTH_MODE: expected "env" or "gateway".' });
+  });
+
   it.each([undefined, "env", "gateway"])("checks signatures first with AUTH_MODE=%s", async (AUTH_MODE) => {
     const env = { ...configured, AUTH_MODE };
-    for (const header of [undefined, signHeader("wrong-key"), signHeader(TEST_SECRET, 1)]) {
+    for (const header of [undefined, signHeader(`wrong-${TEST_SECRET}`), signHeader(TEST_SECRET, 1)]) {
       const res = await post(env, header);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
@@ -91,12 +112,19 @@ describe("Worker CORS", () => {
     expect(responses.map((res) => res.status)).toEqual([200, 200, 204, 200, 401, 503, 404]);
     for (const res of responses) {
       expect(res.headers.get(acao)).toBe(listed ? origin : null);
-      if (listed) expect(res.headers.get("Vary")).toContain("Origin");
+      if (listed) expect(res.headers.get("Vary")).toBe("Origin");
     }
+  });
+
+  it("varies by Origin even when the request omits Origin", async () => {
+    const res = await worker.fetch(new Request("https://worker.local/health"), allowlist);
+    expect(res.headers.get(acao)).toBeNull();
+    expect(res.headers.get("Vary")).toBe("Origin");
   });
 
   it.each(["*", `${origin}.other.org`])("does not echo %s", async (value) => {
     const res = await post(allowlist, undefined, { Origin: value });
+    expect(res.headers.get("Vary")).toBe("Origin");
     expect(res.headers.get(acao)).toBeNull();
   });
 });
