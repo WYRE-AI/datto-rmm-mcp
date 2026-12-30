@@ -185,6 +185,15 @@ export function isRateLimitError(error: unknown): boolean {
 }
 
 /**
+ * True for a 429 or a confirmed IP block, the only rate limits that may start or extend
+ * a backoff shared with other calls. A 403 presumed to be the block only because of the
+ * cooldown is a rate limit for the call that saw it (isRateLimitError), but not this.
+ */
+export function isConfirmedRateLimitError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && isConfirmedRateLimit(error as ErrorShape);
+}
+
+/**
  * Makes the one rate-limit decision for an error that ends a call now but is
  * reported later, possibly after the cooldown has run out. Returns the error
  * to throw for a rate limit, or undefined for any other error, so the caller
@@ -213,8 +222,54 @@ export function settleRateLimit(error: unknown): unknown {
  * and a stated wait below 1 s is raised to 1 in the text as well.
  */
 export function rateLimitDetails(error: unknown): { message: string; retryAfterSeconds?: number } {
+  const details = describeRateLimit(error);
+  // Every tool reports its errors through here, so a confirmed rate limit seen by one
+  // tool reaches every listener (the hardware scans' shared pacer).
+  if (details.retryAfterSeconds !== undefined && isConfirmedRateLimit(error as ErrorShape)) {
+    for (const listener of [...rateLimitListeners]) listener(details.retryAfterSeconds);
+  }
+  return details;
+}
+
+const rateLimitListeners = new Set<(retryAfterSeconds: number) => void>();
+
+/**
+ * Calls `listener` with the wait in seconds whenever a confirmed rate limit (a 429 or a
+ * confirmed IP block, not a presumed one) is reported by rateLimitDetails, from any tool.
+ * Returns the unsubscribe function.
+ */
+export function onRateLimited(listener: (retryAfterSeconds: number) => void): () => void {
+  rateLimitListeners.add(listener);
+  return () => rateLimitListeners.delete(listener);
+}
+
+/**
+ * Datto's own message for a 403 that is not a rate limit. The SDK names some
+ * of these DattoRmmIpBlockedError and its message then always says "rate limit
+ * violations", so for that error the body Datto sent is used instead.
+ */
+function forbiddenDetail(e: ErrorShape, message: string): string {
+  if (e.name !== "DattoRmmIpBlockedError") return message;
+  const r = e.response;
+  if (r && typeof r === "object" && typeof (r as { message?: unknown }).message === "string") {
+    return (r as { message: string }).message;
+  }
+  return bodyText(r) || "Forbidden";
+}
+
+function describeRateLimit(error: unknown): { message: string; retryAfterSeconds?: number } {
   const message = error instanceof Error ? error.message : String(error);
-  if (!isRateLimitError(error)) return { message };
+  if (!isRateLimitError(error)) {
+    // A 403 that is not a rate limit is a permission denial: say so with the
+    // vendor's status and message, never with the IP-block wording.
+    if (typeof error === "object" && error !== null && (error as ErrorShape).statusCode === 403) {
+      const detail = forbiddenDetail(error as ErrorShape, message);
+      // Only a status prefix already at the start is kept as is; "HTTP 403"
+      // mentioned elsewhere in the vendor text is part of the detail.
+      return { message: /^HTTP 403\b/.test(detail) ? detail : `HTTP 403 Forbidden: ${detail}` };
+    }
+    return { message };
+  }
   const e = error as ErrorShape;
   if (isConfirmedRateLimit(e)) noteRateLimited();
   const stated = /(try again in )(\d+)( s)/i.exec(message);

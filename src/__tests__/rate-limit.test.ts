@@ -179,7 +179,13 @@ describe("describeError", () => {
     resetRateLimitState();
     const forbidden = Object.assign(new Error("Access forbidden (403): no scope"), { statusCode: 403 });
     expect(isRateLimitError(forbidden)).toBe(false);
-    expect(describeError(forbidden)).toBe("Access forbidden (403): no scope");
+    // A permission 403 states the vendor status, then the vendor message.
+    expect(describeError(forbidden)).toBe("HTTP 403 Forbidden: Access forbidden (403): no scope");
+    // Only a status already at the start counts: a mention later in the vendor text still gets the prefix.
+    const mentions = Object.assign(new Error("See HTTP 403 in the access guide"), { statusCode: 403 });
+    expect(describeError(mentions)).toBe("HTTP 403 Forbidden: See HTTP 403 in the access guide");
+    const prefixed = Object.assign(new Error("HTTP 403 Forbidden: no scope"), { statusCode: 403 });
+    expect(describeError(prefixed)).toBe("HTTP 403 Forbidden: no scope");
   });
 });
 
@@ -237,6 +243,11 @@ describe("retryAfterSeconds", () => {
     expect(retryAfterSeconds("-3", now)).toBeUndefined();
     expect(retryAfterSeconds("9".repeat(30), now)).toBeUndefined();
     expect(retryAfterSeconds("9".repeat(400), now)).toBeUndefined();
+  });
+
+  it("treats a value too large for a whole number of seconds as absent", () => {
+    expect(retryAfterSeconds("1000000000000000000000")).toBeUndefined();
+    expect(retryAfterSeconds("86400")).toBe(86400);
   });
 });
 
@@ -302,6 +313,18 @@ describe("IP-block 403 on a direct call", () => {
     stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("IP blocked due to rate limit violations") : undefined));
     await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
     expect(ipBlockSuspected(Date.now() + 11_000)).toBe(true);
+  });
+
+  it("is still the IP block during the cooldown when the 403 body is truncated", async () => {
+    noteRateLimited(60, Date.now() - 50_000);
+    stubFetch((url) =>
+      url.startsWith(PATCHES)
+        ? new Response(new ReadableStream<Uint8Array>({ start(c) { c.error(new TypeError("terminated")); } }), { status: 403 })
+        : undefined
+    );
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
   });
 
   it("judges the cooldown when the 403 arrives, not after its body is read", async () => {
@@ -474,6 +497,11 @@ describe("a 403 that only says \"blocked\"", () => {
         response,
       });
     expect(isRateLimitError(sdkBlock({ message: "Access blocked" }))).toBe(false);
+    // Not a rate limit: the text gives the vendor's status and message, not the IP-block wording.
+    const denied = describeError(sdkBlock({ message: "Access blocked" }));
+    expect(denied).toBe("HTTP 403 Forbidden: Access blocked");
+    expect(denied).not.toMatch(/rate limit|IP/i);
+    expect(ipBlockSuspected()).toBe(false);
     expect(isRateLimitError(sdkBlock({ message: "Rate limit exceeded, IP blocked" }))).toBe(true);
     expect(ipBlockSuspected()).toBe(false);
     rateLimitDetails(sdkBlock({ message: "Rate limit exceeded, IP blocked" }));

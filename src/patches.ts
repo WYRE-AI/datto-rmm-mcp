@@ -36,7 +36,8 @@ import {
   retryAfterSeconds,
 } from "./rate-limit.js";
 
-const PLATFORM_URLS: Record<Platform, string> = {
+/** Datto RMM API base URL per platform. Requests, and the bearer token with them, only go to these hosts. */
+export const PLATFORM_URLS: Record<Platform, string> = {
   pinotage: "https://pinotage-api.centrastage.net",
   merlot: "https://merlot-api.centrastage.net",
   concord: "https://concord-api.centrastage.net",
@@ -117,7 +118,7 @@ function tokenCacheKey(creds: DattoCredentials): string {
   return `${creds.platform}:${creds.apiKey}:${secretDigest}`;
 }
 
-async function getAccessToken(creds: DattoCredentials): Promise<string> {
+export async function getAccessToken(creds: DattoCredentials): Promise<string> {
   const apiUrl = PLATFORM_URLS[creds.platform];
   const cacheKey = tokenCacheKey(creds);
 
@@ -189,8 +190,24 @@ export interface PatchesResponse {
  * handed back for paging (`pageDetails.nextPageUrl`). A full URL must point
  * at this credential set's own platform API - the bearer token is never sent
  * to any other host, whatever a response body says.
+ *
+ * `beforeSend`, when given, is awaited immediately before every request that goes
+ * to Datto (after authentication, and again before the one retry after a 401) and
+ * may throw to stop it, so a caller's pacing, deadline and backoff apply to each
+ * request as it is sent rather than only before the token await. It is also
+ * awaited with `"auth"` before any token request made for this call (the first,
+ * and the refresh after a 401): that is a check only, so a call that has been
+ * cancelled (its deadline passed, or a backoff started) while a request was in
+ * flight does not go on to request a new token.
+ *
+ * A request already sent is never cancelled: its answer is still read, so a late
+ * 429 is still reported to whoever observes the call.
  */
-export async function dattoApiGet<T>(creds: DattoCredentials, pathOrUrl: string): Promise<T> {
+export async function dattoApiGet<T>(
+  creds: DattoCredentials,
+  pathOrUrl: string,
+  beforeSend?: (stage?: "auth") => void | Promise<void>
+): Promise<T> {
   const apiUrl = PLATFORM_URLS[creds.platform];
   let url: string;
   if (/^https?:\/\//i.test(pathOrUrl)) {
@@ -202,8 +219,10 @@ export async function dattoApiGet<T>(creds: DattoCredentials, pathOrUrl: string)
     url = `${apiUrl}/api${pathOrUrl}`;
   }
 
+  await beforeSend?.("auth");
   const token = await getAccessToken(creds);
 
+  await beforeSend?.();
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -214,8 +233,10 @@ export async function dattoApiGet<T>(creds: DattoCredentials, pathOrUrl: string)
     // one. Only this credential set's entry, not the whole cache - other
     // customers' still-valid cached tokens shouldn't be forced to
     // re-authenticate because of one unrelated 401.
-    tokenCache.delete(tokenCacheKey(creds));
+    forgetAccessToken(creds, token);
+    await beforeSend?.("auth");
     const retryToken = await getAccessToken(creds);
+    await beforeSend?.();
     const retryResponse = await fetch(url, {
       headers: { Authorization: `Bearer ${retryToken}` },
     });
@@ -246,4 +267,15 @@ export function getDevicePatches(creds: DattoCredentials, deviceUid: string): Pr
 // /v2/sites/{uid}/patches this used to call does not exist and 404'd.
 export function getSitePatches(creds: DattoCredentials, siteUid: string): Promise<PatchesResponse> {
   return fetchPatches(creds, `/v2/site/${encodeURIComponent(siteUid)}/patches`);
+}
+
+/**
+ * Drops this credential set's cached token, so the next call fetches a fresh one.
+ * With `rejected`, only if the cache still holds that token: a late 401 must not
+ * discard a token another request has already refreshed.
+ */
+export function forgetAccessToken(creds: DattoCredentials, rejected?: string): void {
+  const key = tokenCacheKey(creds);
+  if (rejected !== undefined && tokenCache.get(key)?.accessToken !== rejected) return;
+  tokenCache.delete(key);
 }

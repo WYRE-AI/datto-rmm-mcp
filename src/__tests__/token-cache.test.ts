@@ -5,7 +5,7 @@
  * token. All values are made up.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { dattoApiGet } from "../patches.js";
+import { dattoApiGet, forgetAccessToken, getAccessToken } from "../patches.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const realFetch = globalThis.fetch;
@@ -78,5 +78,90 @@ describe("429 response bodies", () => {
     await expect(dattoApiGet({ apiKey: "body-key-2", apiSecretKey: "s", platform: "concord" }, "/v2/x")).rejects.toThrow(/429/);
     await new Promise((r) => setTimeout(r, 0));
     expect(cancelled).toBe(true);
+  });
+});
+
+describe("dattoApiGet beforeSend", () => {
+  it("is checked before each token request and each send, including the retry after a 401", async () => {
+    let apiCalls = 0;
+    let tokens = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        tokens++;
+        return new Response(JSON.stringify({ access_token: `t-${tokens}`, token_type: "bearer", expires_in: 3600 }), { status: 200 });
+      }
+      apiCalls++;
+      return new Response("{}", { status: apiCalls === 1 ? 401 : 200 });
+    }) as typeof fetch;
+    const stages: (string | undefined)[] = [];
+    await dattoApiGet({ apiKey: "stage-key", apiSecretKey: "stage-secret", platform: "concord" }, "/v2/x", (stage) => {
+      stages.push(stage);
+    });
+    expect(stages).toEqual(["auth", undefined, "auth", undefined]);
+    expect(apiCalls).toBe(2);
+  });
+
+  it("requests no new token for a 401 that answers after the call was cancelled", async () => {
+    let apiCalls = 0;
+    let tokens = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        tokens++;
+        return new Response(JSON.stringify({ access_token: `t-${tokens}`, token_type: "bearer", expires_in: 3600 }), { status: 200 });
+      }
+      apiCalls++;
+      return new Response("{}", { status: apiCalls === 1 ? 401 : 200 });
+    }) as typeof fetch;
+    let cancelled = false;
+    const beforeSend = (stage?: "auth") => {
+      if (cancelled) throw new Error("backoff started");
+      if (stage === undefined) cancelled = true; // the call is cancelled while its first request is in flight
+    };
+    await expect(
+      dattoApiGet({ apiKey: "guard-key", apiSecretKey: "guard-secret", platform: "concord" }, "/v2/x", beforeSend)
+    ).rejects.toThrow(/backoff started/);
+    expect(apiCalls).toBe(1); // the 401 retry was not sent
+    expect(tokens).toBe(1); // and no fresh token was requested for it
+  });
+
+  it("drops a rejected token only if the cache still holds it", async () => {
+    const creds = { apiKey: "evict-key", apiSecretKey: "evict-secret", platform: "concord" as const };
+    let tokens = 0;
+    globalThis.fetch = vi.fn(async () => {
+      tokens++;
+      return new Response(JSON.stringify({ access_token: `t-${tokens}`, token_type: "bearer", expires_in: 3600 }), { status: 200 });
+    }) as typeof fetch;
+    const first = await getAccessToken(creds);
+    forgetAccessToken(creds, first);
+    const refreshed = await getAccessToken(creds);
+    expect(refreshed).not.toBe(first);
+    // A late 401 for the old token must not discard the refreshed one.
+    forgetAccessToken(creds, first);
+    expect(await getAccessToken(creds)).toBe(refreshed);
+    expect(tokens).toBe(2);
+  });
+
+  it("stops the first request when the check fails after authentication", async () => {
+    let apiCalls = 0;
+    let tokens = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        tokens++;
+        return new Response(JSON.stringify({ access_token: "t", token_type: "bearer", expires_in: 3600 }), { status: 200 });
+      }
+      apiCalls++;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      dattoApiGet({ apiKey: "guard-key-2", apiSecretKey: "s", platform: "concord" }, "/v2/x", (stage) => {
+        // Passes before the token request, fails before the API request.
+        if (stage !== "auth") throw new Error("deadline");
+      })
+    ).rejects.toThrow(/deadline/);
+    expect(tokens).toBe(1);
+    expect(apiCalls).toBe(0);
   });
 });
