@@ -250,6 +250,32 @@ describe("HTTP startup", () => {
     expect(logs.text()).not.toContain("changeme");
   });
 
+  it.each([undefined, "1"])(
+    "refuses a 31-character trimmed secret with MCP_ALLOW_INSECURE_DEV=%s",
+    async (dev) => {
+      resetEnv();
+      const secret = "x".repeat(31);
+      process.env.CONDUIT_S2S_SECRET = ` ${secret} `;
+      if (dev !== undefined) process.env.MCP_ALLOW_INSECURE_DEV = dev;
+      const logs = captureStderr();
+      mockExit();
+
+      await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
+      expect(logs.text()).toContain("CONDUIT_S2S_SECRET is shorter than 32 characters");
+      expect(logs.text()).not.toContain(secret);
+    },
+  );
+
+  it("starts with a 32-character secret", async () => {
+    resetEnv();
+    process.env.CONDUIT_S2S_SECRET = "x".repeat(32);
+    mockExit();
+
+    const { port } = await listen();
+    const res = await sendHttp({ port, method: "GET", path: "/health" });
+    expect(res.status).toBe(200);
+  });
+
   it("allows startup with a warning and binds 127.0.0.1 when MCP_ALLOW_INSECURE_DEV=1", async () => {
     resetEnv();
     delete process.env.MCP_HTTP_HOST;
