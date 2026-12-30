@@ -32,7 +32,7 @@ Conduit runs `datto-rmm-mcp` as a container sidecar and calls it through the Con
 
 Set `MCP_TRANSPORT=http` and provide a real `CONDUIT_S2S_SECRET` (generate one with `openssl rand -hex 32`). Choose `AUTH_MODE=gateway` for per-request Datto headers or `AUTH_MODE=env` for environment credentials. The image defaults to `env`.
 
-The HTTP server refuses to start if the secret is missing or a known placeholder. For local development only, `MCP_ALLOW_INSECURE_DEV=1` permits an empty secret with a loopback listener. Set `MCP_HTTP_HOST=127.0.0.1` in the container. Placeholders are always rejected.
+The HTTP server refuses to start if the secret is missing, is a known placeholder, or has fewer than 32 characters after trimming whitespace. For local development only, `MCP_ALLOW_INSECURE_DEV=1` permits an empty secret with a loopback listener. Set `MCP_HTTP_HOST=127.0.0.1` in the container. Placeholders and short non-empty secrets are always rejected.
 
 ### Self-hosted Cloudflare Worker (not supported for production)
 
@@ -114,8 +114,8 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
 | `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds. |
-| `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `placeholder`, `your-s2s-secret`, `replace-with-a-real-secret`, and the other example values in code). Compose will not start without it. Never commit a real value. Generate one with `openssl rand -hex 32`. |
-| `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning and does not enforce `X-Gateway-S2S`. The listener is forced to `127.0.0.1`. A non-loopback `MCP_HTTP_HOST` (including `0.0.0.0`) refuses to start. A known placeholder still refuses to start; unset the secret to use this bypass. |
+| `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret of at least 32 characters after trimming whitespace. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `placeholder`, `your-s2s-secret`, `replace-with-a-real-secret`, and the other example values in code). Compose will not start without it. Never commit a real value. Generate one with `openssl rand -hex 32`. |
+| `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning and does not enforce `X-Gateway-S2S`. The listener is forced to `127.0.0.1`. A non-loopback `MCP_HTTP_HOST` (including `0.0.0.0`) refuses to start. Placeholders and short non-empty secrets still prevent startup. Unset the secret to use this bypass. |
 | `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`. With a real `CONDUIT_S2S_SECRET`, this is honored and defaults to `0.0.0.0` when unset, so container deploys stay unchanged. The container image sets `0.0.0.0`. |
 | `MCP_HTTP_PORT` | No | HTTP port. Defaults to `8080`. |
 
@@ -177,7 +177,7 @@ run anything are never annotated as read-only.
 
 ### Use the prebuilt image (no build, no token)
 
-The image listens on `0.0.0.0` inside the container (`MCP_HTTP_HOST`) and defaults to `AUTH_MODE=env`. Publish the port on loopback and pass the S2S secret. HTTP refuses to start when `CONDUIT_S2S_SECRET` is empty or a known placeholder.
+The image listens on `0.0.0.0` inside the container (`MCP_HTTP_HOST`) and defaults to `AUTH_MODE=env`. Publish the port on loopback and pass the S2S secret. HTTP refuses to start when `CONDUIT_S2S_SECRET` is empty, is a known placeholder, or has fewer than 32 characters after trimming whitespace.
 
 ```bash
 docker pull ghcr.io/wyre-ai/datto-rmm-mcp:latest
