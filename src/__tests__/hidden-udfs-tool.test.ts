@@ -74,8 +74,10 @@ async function rawCall(name: string, args: Record<string, unknown>): Promise<{ i
     }),
     ENV
   );
-  const body = (await res.json()) as { result?: { isError?: boolean; content?: { text?: string }[]; structuredContent?: unknown } };
-  return body.result ?? {};
+  const body = (await res.json()) as { error?: unknown; result?: { isError?: boolean; content?: { text?: string }[]; structuredContent?: unknown } };
+  expect(body.error).toBeUndefined();
+  if (!body.result) throw new Error("The response holds no tool result");
+  return body.result;
 }
 
 async function toolText(name: string, args: Record<string, unknown>): Promise<string> {
@@ -163,6 +165,13 @@ describe("redactToolResult", () => {
       expect(text(t)).toContain("[hidden]");
       expect(text(t)).not.toContain("a b");
     }
+  });
+  it("hides a quoted value whole when it holds a quote, and keeps what follows it", () => {
+    for (const t of ["udf3='pa\\'secret'", "udf3='pa''secret'", 'udf3="pa\\"secret"', 'udf3="pa""secret"', "udf3='pa'secret"]) {
+      expect(text(`${t}\nnext`)).not.toContain("secret");
+      expect(text(`${t}\nnext`)).toContain("next");
+    }
+    expect(text("udf3='a b', udf5=kept")).toBe("udf3=[hidden], udf5=kept");
   });
   it("treats only a whole null as empty, and still searches the rest of the line", () => {
     for (const t of ["udf3=null-secret", "udf3=null secret", "udf3: null, secret", "udf3=nullsecret", '{"udf3":null,"udf03":"secret", cut']) {

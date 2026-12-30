@@ -79,8 +79,9 @@ function redactText(text: string, keys: ReadonlySet<string>, values: ReadonlySet
   if (/udf/i.test(out)) {
     const numbers = [...keys].map((k) => k.slice(3)).join("|");
     // Name, optional closing quote (escaped or not), : or =, then: null on its own (at the end of the line
-    // or of its JSON field, so the rest of the line is still searched), a quoted value, or the rest of the line.
-    const named = new RegExp(`(\\budf0*(?:${numbers})(?!\\d)\\\\*["']?[ \\t]*[:=][ \\t]*)(null(?=[ \\t]*(?:$|,[ \\t]*\\\\*"[\\w.-]+\\\\*"[ \\t]*:|[}\\]]+(?:[\\s,"]|$)))|"(?:[^"\\\\\\r\\n]|\\\\.)*"|'[^'\\r\\n]*'|[^\\r\\n]+)`, "gim");
+    // or of its JSON field, so the rest of the line is still searched), a quoted value (escaped and doubled
+    // quotes belong to it), or the rest of the line.
+    const named = new RegExp(`(\\budf0*(?:${numbers})(?!\\d)\\\\*["']?[ \\t]*[:=][ \\t]*)(null(?=[ \\t]*(?:$|,[ \\t]*\\\\*"[\\w.-]+\\\\*"[ \\t]*:|[}\\]]+(?:[\\s,"]|$)))|"(?:[^"\\\\\\r\\n]|\\\\.|"")*"(?!["\\w])|'(?:[^'\\\\\\r\\n]|\\\\.|'')*'(?!['\\w])|[^\\r\\n]+)`, "gim");
     out = out.replace(named, (whole, name: string, value: string) => {
       if (/^(?:""|''|null)$/i.test(value.trim())) return whole;
       return `${name}${value.startsWith('"') ? `"${HIDDEN}"` : HIDDEN}`;
